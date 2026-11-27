@@ -127,7 +127,7 @@ fn a_zip_holds_every_file_under_one_folder_and_a_print_list() {
     let out = std::env::temp_dir().join(format!("bingrove-zip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let report = export(&plan, &project, &out, ExportOptions::default(), &|_, _, _| {}).unwrap();
-    let bytes = zip(&out, &plan, &report, "ablage").unwrap();
+    let bytes = zip(&out, &plan, &report, "ablage", false).unwrap();
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     // Every file of the report, with the same bytes, under ablage/, and the print list.
     assert_eq!(archive.len(), report.files.len() + 1);
@@ -142,5 +142,30 @@ fn a_zip_holds_every_file_under_one_folder_and_a_print_list() {
     assert!(list.contains("  1 ×  deckel_2x1_klick_Kabel.stl"), "{list}");
     assert!(list.contains("deckel_2x1_klick_Kabel_schrift.stl  (Schrift zu deckel_2x1_klick_Kabel.stl"), "{list}");
     assert!(list.contains("Druckbetten (") && list.contains("Druckbetten/ablage_bett_01.3mf"), "{list}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+#[test]
+fn in_english_the_beds_the_assembly_and_the_print_list_are_named_in_english() {
+    use bingrove_core::export::zip;
+    let project = project(vec![lidded(0, 0, None, Some("Kabel")), lidded(0, 1, None, None)]);
+    let plan = plan(&project).unwrap();
+    let out = std::env::temp_dir().join(format!("bingrove-zip-en-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let opts = ExportOptions { english: true, assembly: true, ..ExportOptions::default() };
+    let report = export(&plan, &project, &out, opts, &|_, _, _| {}).unwrap();
+    let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"Print beds/ablage_bed_01.3mf"), "{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("_assembly.3mf")), "{paths:?}");
+    assert!(
+        !paths.iter().any(|p| p.contains("Druckbetten") || p.contains("bett") || p.contains("zusammenbau")),
+        "{paths:?}"
+    );
+    let bytes = zip(&out, &plan, &report, "ablage", true).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut list = String::new();
+    archive.by_name("ablage/print-list.txt").unwrap().read_to_string(&mut list).unwrap();
+    assert!(list.contains(&format!("({} pieces to print)", plan.part_count())), "{list}");
+    assert!(list.contains("Print beds (") && list.contains("text of deckel_2x1_klick_Kabel.stl"), "{list}");
     let _ = std::fs::remove_dir_all(&out);
 }

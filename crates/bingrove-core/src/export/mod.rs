@@ -31,11 +31,15 @@ pub struct ExportOptions {
     /// The whole drawer assembled, to look at.
     pub assembly: bool,
     pub project_file: bool,
+    /// Folders, bed and assembly files and the print list in English ("Print beds/…_bed_01.3mf")
+    /// instead of German ("Druckbetten/…_bett_01.3mf").
+    #[serde(default)]
+    pub english: bool,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { stl: true, beds: true, assembly: false, project_file: true }
+        ExportOptions { stl: true, beds: true, assembly: false, project_file: true, english: false }
     }
 }
 
@@ -144,7 +148,7 @@ pub fn export(
         .collect();
     let mut beds = 0;
     if opts.beds {
-        let dir = out.join("Druckbetten");
+        let dir = out.join(words(opts.english).beds);
         std::fs::create_dir_all(&dir)?;
         // Every copy of every part, plate pieces in their own group.
         let mut groups: [Vec<usize>; 2] = [vec![], vec![]];
@@ -168,10 +172,11 @@ pub fn export(
                     })
                     .collect();
                 beds += 1;
-                let name = format!("Druckbetten/{slug}_bett_{beds:02}.3mf");
+                let w = words(opts.english);
+                let name = format!("{}/{slug}_{}_{beds:02}.3mf", w.beds, w.bed_file);
                 std::fs::write(
                     out.join(&name),
-                    threemf::write(&format!("{} – Bett {beds}", plan.name), &objects, &items)?,
+                    threemf::write(&format!("{} – {} {beds}", plan.name, w.bed), &objects, &items)?,
                 )?;
                 files.push(ExportedFile { path: name, kind: FileKind::Bed, quantity: 1 });
             }
@@ -182,8 +187,9 @@ pub fn export(
         let mesh = crate::geom::assemble(plan, &parts, &meshes);
         let whole = [threemf::Object { name: &plan.name, mesh: &mesh, inlay: None }];
         let item = threemf::Item { object: 0, quarter_turns: 0, at: [0.0; 3] };
-        let name = format!("{slug}_zusammenbau.3mf");
-        std::fs::write(out.join(&name), threemf::write(&format!("{} – Zusammenbau", plan.name), &whole, &[item])?)?;
+        let w = words(opts.english);
+        let name = format!("{slug}_{}.3mf", w.assembly_file);
+        std::fs::write(out.join(&name), threemf::write(&format!("{} – {}", plan.name, w.assembly), &whole, &[item])?)?;
         files.push(ExportedFile { path: name, kind: FileKind::Assembly, quantity: 0 });
     } else if opts.assembly {
         let mut items = Vec::new();
@@ -199,8 +205,9 @@ pub fn export(
             let at = if p.turned { [x + size[0], y + size[1], z] } else { [x, y, z] };
             items.push(threemf::Item { object: p.part, quarter_turns: if p.turned { 2 } else { 0 }, at });
         }
-        let name = format!("{slug}_zusammenbau.3mf");
-        std::fs::write(out.join(&name), threemf::write(&format!("{} – Zusammenbau", plan.name), &objects, &items)?)?;
+        let w = words(opts.english);
+        let name = format!("{slug}_{}.3mf", w.assembly_file);
+        std::fs::write(out.join(&name), threemf::write(&format!("{} – {}", plan.name, w.assembly), &objects, &items)?)?;
         files.push(ExportedFile { path: name, kind: FileKind::Assembly, quantity: 0 });
     }
     if opts.project_file {
@@ -220,11 +227,38 @@ pub fn export(
     Ok(ExportReport { files, beds })
 }
 
+/// The words of the files `export` writes, in English or German.
+struct Words {
+    beds: &'static str,
+    bed: &'static str,
+    bed_file: &'static str,
+    assembly: &'static str,
+    assembly_file: &'static str,
+}
+
+fn words(english: bool) -> Words {
+    if english {
+        Words { beds: "Print beds", bed: "Bed", bed_file: "bed", assembly: "Assembly", assembly_file: "assembly" }
+    } else {
+        Words {
+            beds: "Druckbetten",
+            bed: "Bett",
+            bed_file: "bett",
+            assembly: "Zusammenbau",
+            assembly_file: "zusammenbau",
+        }
+    }
+}
+
 /// The print list as text, for files that leave the library: every part with how often to
 /// print it and its size, the text bodies with the part they belong to, then the beds.
-pub fn print_list(plan: &Plan, report: &ExportReport) -> String {
+pub fn print_list(plan: &Plan, report: &ExportReport, english: bool) -> String {
     use std::fmt::Write as _;
-    let mut x = format!("Bingrove – {}\n\nTeile ({} Stück zu drucken):\n", plan.name, plan.part_count());
+    let mut x = if english {
+        format!("Bingrove – {}\n\nParts ({} pieces to print):\n", plan.name, plan.part_count())
+    } else {
+        format!("Bingrove – {}\n\nTeile ({} Stück zu drucken):\n", plan.name, plan.part_count())
+    };
     for f in &report.files {
         match f.kind {
             FileKind::Part => {
@@ -237,15 +271,22 @@ pub fn print_list(plan: &Plan, report: &ExportReport) -> String {
             }
             FileKind::Inlay => {
                 let part = f.path.strip_suffix("_schrift.stl").map(|s| format!("{s}.stl")).unwrap_or_default();
-                let _ =
-                    writeln!(x, "        {}  (Schrift zu {part}: als Teil desselben Objekts in zweiter Farbe)", f.path);
+                let _ = if english {
+                    writeln!(x, "        {}  (text of {part}: part of the same object, in a second colour)", f.path)
+                } else {
+                    writeln!(x, "        {}  (Schrift zu {part}: als Teil desselben Objekts in zweiter Farbe)", f.path)
+                };
             }
             _ => {}
         }
     }
     let beds: Vec<&ExportedFile> = report.files.iter().filter(|f| f.kind == FileKind::Bed).collect();
     if !beds.is_empty() {
-        let _ = writeln!(x, "\nDruckbetten ({}, Teile fertig angeordnet):", beds.len());
+        let _ = if english {
+            writeln!(x, "\nPrint beds ({}, parts laid out):", beds.len())
+        } else {
+            writeln!(x, "\nDruckbetten ({}, Teile fertig angeordnet):", beds.len())
+        };
         for f in beds {
             let _ = writeln!(x, "    1 ×  {}", f.path);
         }
@@ -254,8 +295,8 @@ pub fn print_list(plan: &Plan, report: &ExportReport) -> String {
 }
 
 /// Everything `export` wrote to `out`, as one ZIP: the files under `top/` with the paths they
-/// have below `out`, and `top/druckliste.txt`.
-pub fn zip(out: &Path, plan: &Plan, report: &ExportReport, top: &str) -> Result<Vec<u8>, ExportError> {
+/// have below `out`, and the print list (`top/print-list.txt`, `top/druckliste.txt` in German).
+pub fn zip(out: &Path, plan: &Plan, report: &ExportReport, top: &str, english: bool) -> Result<Vec<u8>, ExportError> {
     use std::io::Write as _;
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -266,7 +307,8 @@ pub fn zip(out: &Path, plan: &Plan, report: &ExportReport, top: &str) -> Result<
     for f in &report.files {
         add(&f.path, &std::fs::read(out.join(&f.path))?)?;
     }
-    add("druckliste.txt", print_list(plan, report).as_bytes())?;
+    let list = if english { "print-list.txt" } else { "druckliste.txt" };
+    add(list, print_list(plan, report, english).as_bytes())?;
     Ok(zip.finish().map_err(std::io::Error::other)?.into_inner())
 }
 

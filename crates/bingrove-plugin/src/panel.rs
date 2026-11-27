@@ -137,6 +137,18 @@ fn holder_label(h: &HolderSpec) -> String {
 
 /// Makes placement `p` the catalogue holder `id` on its cells, or a plain bin for any other id.
 fn set_holder(p: &mut Placement, id: &str) {
+    // V-slots and rings have no catalogue entry of their own: they start from a set (pliers,
+    // bottles), whose sizes stay editable.
+    let from_set = match id {
+        "vslots" => Some("pliers"),
+        "rings" => Some("bottles"),
+        _ => None,
+    };
+    if let Some(set) = from_set.and_then(|id| sets().into_iter().find(|s| s.id == id)) {
+        p.holder = Some(set.holder);
+        refresh_holder(p);
+        return;
+    }
     match catalog().into_iter().find(|c| c.id == id) {
         Some(entry) => {
             let holder = entry.holder.with_cells(p.cells());
@@ -374,6 +386,78 @@ fn refresh_holder(p: &mut Placement) {
     }
 }
 
+/// A section's heading over its form, with a line above it after the first section.
+fn section(nodes: &mut Vec<Node>, title: &str) {
+    if !nodes.is_empty() {
+        nodes.push(Node::Separator);
+    }
+    nodes.push(Node::Label { text: title.into(), style: TextStyle::Strong });
+}
+
+/// The sign between two fields of a size or a pair.
+fn times() -> Node {
+    Node::Label { text: "×".into(), style: TextStyle::Body }
+}
+
+/// One of a few, side by side.
+fn radio(id: &str, options: &[(&str, &str)], selected: &str) -> Node {
+    Node::Radio {
+        id: id.into(),
+        options: options.iter().map(|(v, l)| Choice { value: (*v).into(), label: (*l).into() }).collect(),
+        selected: selected.into(),
+    }
+}
+
+/// An angle in degrees.
+fn degrees(id: &str, value: f64, min: f64, max: f64) -> Node {
+    Node::NumberInput {
+        id: id.into(),
+        value,
+        min: Some(min),
+        max: Some(max),
+        step: Some(1.0),
+        unit: Unit::Degrees,
+        decimals: Some(0),
+        enabled: true,
+    }
+}
+
+/// A form's rows made tidy: a label's part in brackets goes into a hint under its field ("Count
+/// (0 = as many as fit)" becomes "Count" and "0 = as many as fit"; a "(°)" goes, as the field
+/// shows its unit), and the numbers of a pair get a "×" between them.
+fn tidy(rows: Vec<FormRow>) -> Vec<FormRow> {
+    let mut out = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let mut hint = None;
+        if row.label.ends_with(')')
+            && let Some(open) = row.label.find(" (")
+        {
+            let inner = row.label[open + 2..row.label.len() - 1].to_owned();
+            row.label.truncate(open);
+            if inner != "°" {
+                hint = Some(inner);
+            }
+        }
+        if let Node::Row { children } = &mut row.node
+            && children.len() >= 2
+            && children.iter().all(|c| matches!(c, Node::NumberInput { .. }))
+        {
+            let numbers = std::mem::take(children);
+            for (i, n) in numbers.into_iter().enumerate() {
+                if i > 0 {
+                    children.push(times());
+                }
+                children.push(n);
+            }
+        }
+        out.push(row);
+        if let Some(text) = hint {
+            out.push(FormRow { label: String::new(), node: Node::Label { text, style: TextStyle::Small } });
+        }
+    }
+    out
+}
+
 fn side_value(side: Side) -> &'static str {
     match side {
         Side::Back => "back",
@@ -448,6 +532,68 @@ fn holder_id(p: &Placement) -> &'static str {
             catalog().into_iter().find(|c| c.holder.clone().with_cells(h.cells()) == *h).map_or(fallback, |c| c.id)
         }
     }
+}
+
+/// How a holder holds its tools, the group it is listed under.
+fn holder_group(h: &HolderSpec) -> &'static str {
+    match h {
+        HolderSpec::Holes(_) | HolderSpec::Bits(_) | HolderSpec::WallHoles(_) | HolderSpec::WallQuivers(_) => {
+            tr("Löcher", "Holes")
+        }
+        HolderSpec::Row(_) => tr("Reihe von Größen", "Row of sizes"),
+        HolderSpec::Cradles(_) | HolderSpec::Troughs(_) => tr("Liegend", "Lying"),
+        HolderSpec::WallCradles(_) => tr("Angelehnt", "Leaning"),
+        HolderSpec::VSlots(_) | HolderSpec::Rings(_) | HolderSpec::WallVSlots(_) => tr("Stehend", "Standing"),
+        HolderSpec::WallHooks(_) => tr("Haken", "Hooks"),
+        _ => tr("Flach", "Flat"),
+    }
+}
+
+/// The holders to choose from, grouped by how they hold ("Holes · AA cells"), with V-slots and
+/// rings, which only sets made so far.
+fn holder_choices(wall: bool, current: &str) -> Vec<Choice> {
+    let mut entries: Vec<(&'static str, String, String)> = catalog()
+        .iter()
+        .filter(|c| c.holder.is_wall() == wall)
+        .map(|c| (holder_group(&c.holder), c.id.to_string(), lang::label(c.id, c.label)))
+        .collect();
+    if !wall {
+        let standing = tr("Stehend", "Standing");
+        entries.push((
+            standing,
+            "vslots".into(),
+            tr("V-Schlitze (Zangen, Scheren)", "V-slots (pliers, scissors)").into(),
+        ));
+        entries.push((standing, "rings".into(), tr("Ringe (Flaschen, Dosen)", "Rings (bottles, cans)").into()));
+    }
+    let order = [
+        tr("Löcher", "Holes"),
+        tr("Reihe von Größen", "Row of sizes"),
+        tr("Liegend", "Lying"),
+        tr("Angelehnt", "Leaning"),
+        tr("Stehend", "Standing"),
+        tr("Haken", "Hooks"),
+        tr("Flach", "Flat"),
+    ];
+    entries.sort_by_key(|(group, ..)| order.iter().position(|g| g == group).unwrap_or(order.len()));
+    let mut choices: Vec<Choice> = entries
+        .into_iter()
+        .map(|(group, value, label)| Choice { value, label: format!("{group} · {label}") })
+        .collect();
+    if current == "custom" {
+        choices.push(Choice { value: "custom".into(), label: tr("eigener Halter", "custom holder").into() });
+    } else if !current.is_empty()
+        && !choices.iter().any(|c| c.value == current)
+        && let Some(entry) = catalog().into_iter().find(|c| c.id == current)
+    {
+        // A holder of the other kind (a drawer's on a wall, after switching): it stays, marked,
+        // so the list shows what it is; the plan warns about it.
+        let mark =
+            if wall { tr("Nicht für die Wand", "Not for a wall") } else { tr("Nur für die Wand", "Wall only") };
+        choices
+            .push(Choice { value: current.into(), label: format!("{mark} · {}", lang::label(entry.id, entry.label)) });
+    }
+    choices
 }
 
 /// Items are named by their front-left cell, so the selection survives re-planning; a moved
@@ -657,7 +803,7 @@ impl DrawerPanel {
             ui::BundleOutcome::Failed { error } => (Level::Error, BundleOutcome::Failed { error }),
         };
         let failed = matches!(outcome, BundleOutcome::Failed { .. });
-        let text = BundleFinished { title, outcome }.text(&guest::info().language);
+        let text = BundleFinished { title, outcome }.text(&crate::host_info().language);
         let mut s = self.state.borrow_mut();
         // A folder Meshgrove no longer takes (gone, read-only, an old token) is forgotten, so
         // the next run goes to the import library instead of failing again.
@@ -709,6 +855,13 @@ impl DrawerPanel {
         let d = &s.project.drawer;
         let o = &s.project.options;
         let row = |label: &str, node: Node| FormRow { label: label.into(), node };
+        let hint = |text: String| FormRow { label: String::new(), node: Node::Label { text, style: TextStyle::Small } };
+        let check = |id: &str, label: &str, on: bool| Node::Checkbox {
+            id: id.into(),
+            label: label.into(),
+            checked: on,
+            enabled: true,
+        };
         let select = |id: &str, options: &[(&str, &str)], selected: &str| Node::Select {
             id: id.into(),
             options: options.iter().map(|(v, l)| Choice { value: (*v).into(), label: (*l).into() }).collect(),
@@ -720,29 +873,46 @@ impl DrawerPanel {
             Align::Center => "center",
             Align::End => "end",
         };
-        let info = guest::info();
+        let info = crate::host_info();
         let mut printers: Vec<(String, String)> = info
             .printers
             .iter()
-            .map(|p| (p.name.clone(), format!("{} ({:.0} × {:.0} mm)", p.name, p.bed[0], p.bed[1])))
+            .map(|p| (p.name.clone(), format!("{} · {:.0} × {:.0} mm", p.name, p.bed[0], p.bed[1])))
             .collect();
         if printers.is_empty() {
             printers.push((
                 s.project.bed.name.clone(),
-                format!("{} ({:.0} × {:.0} mm)", s.project.bed.name, s.project.bed.x, s.project.bed.y),
+                format!("{} · {:.0} × {:.0} mm", s.project.bed.name, s.project.bed.x, s.project.bed.y),
             ));
         }
-        let surface = o.kind != Kind::Drawer;
+        let surface = o.kind == Kind::Surface;
         let wall = o.kind == Kind::Wall;
-        let mut rows = vec![
+        let cells = plan.map_or([0, 0], |p| p.grid.cells);
+        let int = |id: &str, value: u32| Node::NumberInput {
+            id: id.into(),
+            value: f64::from(value),
+            min: Some(1.0),
+            max: Some(35.0),
+            step: Some(1.0),
+            unit: Unit::None,
+            decimals: Some(0),
+            enabled: true,
+        };
+        let size = |a: &str, av: f64, b: &str, bv: f64| {
+            Node::row(vec![Node::mm(a, av, 42.0, 1500.0), times(), Node::mm(b, bv, 42.0, 1500.0)])
+        };
+        let mut nodes = Vec::new();
+
+        // What it goes into: the kind, the name and the space.
+        let mut space = vec![
             row(
                 tr("Art", "Kind"),
-                select(
+                radio(
                     "kind",
                     &[
-                        ("drawer", tr("Schubladeneinsatz", "Drawer insert")),
-                        ("surface", tr("Fläche (Werkbank, Tisch)", "Surface (workbench, desk)")),
-                        ("wall", tr("Wand (Teile hängen ein)", "Wall (parts hang on it)")),
+                        ("drawer", tr("Schublade", "Drawer")),
+                        ("surface", tr("Werkbank", "Workbench")),
+                        ("wall", tr("Wand", "Wall")),
                     ],
                     match o.kind {
                         Kind::Drawer => "drawer",
@@ -754,285 +924,290 @@ impl DrawerPanel {
             row("Name", Node::text_input("name", d.name.clone())),
         ];
         if wall {
-            let cells = plan.map_or([0, 0], |p| p.grid.cells);
-            let int = |id: &str, value: u32| Node::NumberInput {
-                id: id.into(),
-                value: f64::from(value),
-                min: Some(1.0),
-                max: Some(35.0),
-                step: Some(1.0),
-                unit: Unit::None,
-                decimals: Some(0),
-                enabled: true,
-            };
-            rows.push(row(
-                tr("Wand breit × hoch", "Wall wide × high"),
-                Node::row(vec![Node::mm("width", d.width, 42.0, 1500.0), Node::mm("depth", d.depth, 42.0, 1500.0)]),
+            space.push(row(tr("Wand", "Wall"), size("width", d.width, "depth", d.depth)));
+            space.push(hint(tr("breit × hoch", "wide × high").into()));
+            space.push(row(
+                tr("Zellen", "Cells"),
+                Node::row(vec![int("cells_x", cells[0]), times(), int("cells_y", cells[1])]),
             ));
-            rows.push(row(
-                tr("Zellen quer × hoch", "Cells across × up"),
-                Node::row(vec![int("cells_x", cells[0]), int("cells_y", cells[1])]),
+            space.push(hint(tf!(
+                "quer × hoch; die Platte misst {:.0} × {:.0} mm",
+                "across × up; the plate is {:.0} × {:.0} mm",
+                f64::from(cells[0]) * GRID,
+                f64::from(cells[1]) * GRID
+            )));
+            space.push(row(tr("Ausladung", "Reach out"), Node::mm("height", d.height, 0.0, 1000.0)));
+            space.push(hint(
+                tr("wie weit Teile von der Wand abstehen dürfen", "how far parts may stick out from the wall").into(),
             ));
-            rows.push(row(
-                tr("Platte", "Plate"),
-                Node::Label {
-                    text: tf!(
-                        "{:.0} × {:.0} mm; Teile werden bis zum Anschlag ({:.0} mm) angehoben eingesetzt, \
-                         rutschen auf die Haken und rasten ein",
-                        "{:.0} × {:.0} mm; parts go in pushed up to their stop ({:.0} mm), slide down onto \
-                         the hooks and click in",
-                        f64::from(cells[0]) * GRID,
-                        f64::from(cells[1]) * GRID,
-                        bingrove_core::spec::HOOK_LIFT
-                    ),
-                    style: TextStyle::Small,
-                },
-            ));
-            rows.push(row(tr("Ausladung max.", "Max. reach"), Node::mm("height", d.height, 0.0, 1000.0)));
         } else if surface {
-            let cells = plan.map_or([0, 0], |p| p.grid.cells);
-            let int = |id: &str, value: u32| Node::NumberInput {
-                id: id.into(),
-                value: f64::from(value),
-                min: Some(1.0),
-                max: Some(35.0),
-                step: Some(1.0),
-                unit: Unit::None,
-                decimals: Some(0),
-                enabled: true,
-            };
-            rows.push(row(
-                tr("Fläche breit × tief", "Surface wide × deep"),
-                Node::row(vec![Node::mm("width", d.width, 42.0, 1500.0), Node::mm("depth", d.depth, 42.0, 1500.0)]),
+            space.push(row(tr("Fläche", "Surface"), size("width", d.width, "depth", d.depth)));
+            space.push(hint(tr("breit × tief", "wide × deep").into()));
+            space.push(row(
+                tr("Zellen", "Cells"),
+                Node::row(vec![int("cells_x", cells[0]), times(), int("cells_y", cells[1])]),
             ));
-            rows.push(row(
-                tr("Zellen quer × längs", "Cells across × deep"),
-                Node::row(vec![int("cells_x", cells[0]), int("cells_y", cells[1])]),
-            ));
-            rows.push(row(
-                tr("Platte", "Plate"),
-                Node::Label {
-                    text: tf!(
-                        "{:.0} × {:.0} mm, Zellen bleiben frei, wo nichts steht",
-                        "{:.0} × {:.0} mm, cells stay free where nothing stands",
-                        f64::from(cells[0]) * GRID,
-                        f64::from(cells[1]) * GRID
-                    ),
-                    style: TextStyle::Small,
-                },
-            ));
-            rows.push(row(
-                tr("Höhe (Platz nach oben)", "Height (room above)"),
-                Node::mm("height", d.height, 0.0, 1000.0),
-            ));
+            space.push(hint(tf!(
+                "quer × tief; die Platte misst {:.0} × {:.0} mm, Zellen bleiben frei, wo nichts steht",
+                "across × deep; the plate is {:.0} × {:.0} mm, cells stay free where nothing stands",
+                f64::from(cells[0]) * GRID,
+                f64::from(cells[1]) * GRID
+            )));
+            space.push(row(tr("Höhe", "Height"), Node::mm("height", d.height, 0.0, 1000.0)));
+            space.push(hint(tr("Platz nach oben", "room above the surface").into()));
         } else {
-            rows.push(row(tr("Breite", "Width"), Node::mm("width", d.width, 42.0, 1500.0)));
-            rows.push(row(tr("Tiefe", "Depth"), Node::mm("depth", d.depth, 42.0, 1500.0)));
-            rows.push(row(tr("Höhe innen", "Inner height"), Node::mm("height", d.height, 0.0, 1000.0)));
-            rows.push(row(
-                tr("Belegung", "Layout"),
-                Node::Checkbox {
-                    id: "cover".into(),
-                    label: tr("Zellen dürfen frei bleiben", "Cells may stay free").into(),
-                    checked: o.cover == Cover::Partial,
-                    enabled: true,
-                },
+            space.push(row(
+                tr("Innen", "Inside"),
+                Node::row(vec![
+                    Node::mm("width", d.width, 42.0, 1500.0),
+                    times(),
+                    Node::mm("depth", d.depth, 42.0, 1500.0),
+                    times(),
+                    Node::mm("height", d.height, 0.0, 1000.0),
+                ]),
+            ));
+            space.push(hint(
+                tr("Breite × Tiefe × Höhe, innen gemessen", "width × depth × height, measured inside").into(),
             ));
         }
-        let drawer_rows = vec![
-            row(tr("Randzone ab", "Edge zone from"), Node::mm("edge_threshold", o.edge_threshold, 0.0, 42.0)),
-            row(
-                tr("Randbins", "Edge bins"),
-                select(
-                    "edge_mode",
+        section(&mut nodes, tr("Wofür", "What it goes into"));
+        nodes.push(Node::Form { id: "space".into(), rows: space, submit: None });
+
+        if o.kind == Kind::Drawer {
+            section(&mut nodes, tr("Raster", "Grid"));
+            nodes.push(Node::Form {
+                id: "grid".into(),
+                rows: vec![
+                    row(
+                        tr("Links – rechts", "Left – right"),
+                        radio(
+                            "align_x",
+                            &[
+                                ("start", tr("links", "Left")),
+                                ("center", tr("Mitte", "Centre")),
+                                ("end", tr("rechts", "Right")),
+                            ],
+                            align(o.align[0]),
+                        ),
+                    ),
+                    row(
+                        tr("Vorne – hinten", "Front – back"),
+                        radio(
+                            "align_y",
+                            &[
+                                ("start", tr("vorne", "Front")),
+                                ("center", tr("Mitte", "Centre")),
+                                ("end", tr("hinten", "Back")),
+                            ],
+                            align(o.align[1]),
+                        ),
+                    ),
+                    row(
+                        tr("Zellen", "Cells"),
+                        radio(
+                            "cover",
+                            &[
+                                ("exact", tr("alle belegt", "All filled")),
+                                ("partial", tr("dürfen frei bleiben", "May stay free")),
+                            ],
+                            if o.cover == Cover::Partial { "partial" } else { "exact" },
+                        ),
+                    ),
+                ],
+                submit: None,
+            });
+            section(&mut nodes, tr("Ränder", "Margins"));
+            nodes.push(Node::Form {
+                id: "margins".into(),
+                rows: vec![
+                    row(
+                        tr("Randbins", "Edge bins"),
+                        select(
+                            "edge_mode",
+                            &[
+                                ("to_floor", tr("bis zum Boden (ohne Stützen)", "to the floor (no supports)")),
+                                ("resting", tr("aufliegend (Stützen nötig)", "resting (needs supports)")),
+                                ("none", tr("keine, der Rand bleibt Platte", "none, the margin stays plate")),
+                            ],
+                            match o.edge_mode {
+                                EdgeMode::ToFloor => "to_floor",
+                                EdgeMode::Resting => "resting",
+                                EdgeMode::None => "none",
+                            },
+                        ),
+                    ),
+                    row(tr("ab", "from"), Node::mm("edge_threshold", o.edge_threshold, 0.0, 42.0)),
+                    hint(tr("schmalere Ränder bleiben Platte", "narrower margins stay plate").into()),
+                ],
+                submit: None,
+            });
+        }
+
+        // The plate, and what decides its pieces and holes: the printer and the magnets.
+        let has_floor = wall || o.floor != PlateFloor::Open;
+        let mut plate = Vec::new();
+        if wall {
+            plate.push(row(
+                tr("Art", "Type"),
+                radio(
+                    "floor",
+                    &[("solid", tr("Boden", "Floor")), ("magnets", tr("mit Magneten", "With magnets"))],
+                    if o.floor == PlateFloor::Magnets { "magnets" } else { "solid" },
+                ),
+            ));
+            plate.push(row(
+                tr("Halt", "Hold"),
+                radio(
+                    "hooks",
+                    &[("hooks", tr("Haken + Raste", "Hooks + latch")), ("magnets", tr("nur Magnete", "Magnets only"))],
+                    if o.hooks { "hooks" } else { "magnets" },
+                ),
+            ));
+            if o.hooks {
+                // What the wall calibration blocks find out: the play round the hook, how firmly
+                // the latch holds (0 leaves it out).
+                let profile = &s.project.profile;
+                plate.push(row(tr("Hakenspiel", "Hook play"), Node::mm("hook_gap", profile.hook_gap, 0.1, 0.8)));
+                plate.push(row(tr("Raste", "Latch"), Node::mm("detent", profile.detent, 0.0, 1.0)));
+                plate.push(hint(
+                    tr("0 lässt die Raste weg; größer hält fester", "0 leaves the latch out; more holds firmer").into(),
+                ));
+            } else {
+                plate.push(hint(tr("ohne Haken passt jeder Bin", "without hooks any bin fits").into()));
+            }
+            plate.push(row(
+                tr("Dazu", "Add"),
+                check(
+                    "screws",
+                    tr("Schraublöcher in den Eckzellen", "Screw holes in the corner cells"),
+                    o.mount.screws,
+                ),
+            ));
+            plate.push(row(
+                "",
+                check(
+                    "connectors",
+                    tr("Schwalbenschwanz zwischen den Teilen", "Dovetails between the pieces"),
+                    o.mount.connectors,
+                ),
+            ));
+            plate.push(row("", check("skadis", tr("Haken für IKEA Skadis", "Hooks for IKEA Skadis"), o.mount.skadis)));
+        } else {
+            plate.push(row(
+                tr("Art", "Type"),
+                radio(
+                    "floor",
                     &[
-                        ("to_floor", tr("bis zum Boden (ohne Stützen)", "to the floor (no supports)")),
-                        ("resting", tr("aufliegend (Stützen nötig)", "resting (needs supports)")),
-                        ("none", tr("keine – Rand bleibt Platte", "none – the margin stays plate")),
+                        ("open", tr("Rahmen", "Frame")),
+                        ("solid", tr("Boden", "Floor")),
+                        ("magnets", tr("Magnete", "Magnets")),
                     ],
-                    match o.edge_mode {
-                        EdgeMode::ToFloor => "to_floor",
-                        EdgeMode::Resting => "resting",
-                        EdgeMode::None => "none",
+                    match o.floor {
+                        PlateFloor::Open => "open",
+                        PlateFloor::Solid => "solid",
+                        PlateFloor::Magnets => "magnets",
                     },
                 ),
-            ),
-            row(
-                tr("Raster X", "Grid X"),
-                select(
-                    "align_x",
-                    &[
-                        ("start", tr("links bündig", "flush left")),
-                        ("center", tr("mittig", "centred")),
-                        ("end", tr("rechts bündig", "flush right")),
-                    ],
-                    align(o.align[0]),
-                ),
-            ),
-            row(
-                tr("Raster Y", "Grid Y"),
-                select(
-                    "align_y",
-                    &[
-                        ("start", tr("vorne bündig", "flush front")),
-                        ("center", tr("mittig", "centred")),
-                        ("end", tr("hinten bündig", "flush back")),
-                    ],
-                    align(o.align[1]),
-                ),
-            ),
-        ];
-        if !surface {
-            rows.extend(drawer_rows);
+            ));
+            plate.push(hint(
+                match o.floor {
+                    PlateFloor::Open => tr(
+                        "offener Rahmen, die Bins stehen auf dem Boden",
+                        "an open frame, the bins stand on the floor below",
+                    ),
+                    PlateFloor::Solid => tr("mit Boden, ohne Magnetlöcher", "with a floor, no magnet holes"),
+                    PlateFloor::Magnets => tr(
+                        "mit Boden und einem Magnetloch in jeder Zellecke",
+                        "with a floor and a magnet hole in each cell corner",
+                    ),
+                }
+                .into(),
+            ));
+            if has_floor {
+                plate.push(row(
+                    tr("Boden", "Floor"),
+                    radio(
+                        "style",
+                        &[("skeleton", tr("skelettiert", "Skeleton")), ("full", tr("voll", "Full"))],
+                        if o.style == PlateStyle::Full { "full" } else { "skeleton" },
+                    ),
+                ));
+                plate.push(row(
+                    tr("Dazu", "Add"),
+                    check(
+                        "screws",
+                        tr("Schraublöcher (gesenkt, in den Ecken)", "Screw holes (countersunk, corners)"),
+                        o.mount.screws,
+                    ),
+                ));
+                plate.push(row(
+                    "",
+                    check(
+                        "connectors",
+                        tr("Schwalbenschwanz zwischen den Teilen", "Dovetails between the pieces"),
+                        o.mount.connectors,
+                    ),
+                ));
+                plate.push(row(
+                    "",
+                    check(
+                        "magnets_below",
+                        tr("Magnete unten (für Stahlplatten)", "Magnets underneath (steel tops)"),
+                        o.magnets_below,
+                    ),
+                ));
+            } else {
+                plate.push(hint(
+                    tr(
+                        "Schraublöcher, Schwalbenschwänze und Magnete unten brauchen einen Boden",
+                        "screw holes, dovetails and magnets underneath need a floor",
+                    )
+                    .into(),
+                ));
+            }
         }
-        let drawer = Node::Form { id: "drawer".into(), rows, submit: None };
-        let has_floor = o.floor != PlateFloor::Open;
-        let plate = if wall {
-            Node::Form {
-                id: "plate".into(),
-                rows: vec![
-                    row(
-                        tr("Platte", "Plate"),
-                        select(
-                            "floor",
-                            &[
-                                ("solid", tr("mit Boden", "with floor")),
-                                ("magnets", tr("Boden mit Magnetlöchern", "floor with magnet holes")),
-                            ],
-                            if o.floor == PlateFloor::Magnets { "magnets" } else { "solid" },
-                        ),
-                    ),
-                    row(
-                        tr("Halt", "Hold"),
-                        Node::Checkbox {
-                            id: "hooks".into(),
-                            label: tr(
-                                "Haken in den Zellen (Teile einhängen; ohne: nur Magnete, jeder Bin passt)",
-                                "Hooks in the cells (parts hang on them; without: magnets only, any bin fits)",
-                            )
-                            .into(),
-                            checked: o.hooks,
-                            enabled: true,
-                        },
-                    ),
-                    row(
-                        tr("Befestigung", "Mounting"),
-                        Node::row(vec![
-                            Node::Checkbox {
-                                id: "screws".into(),
-                                label: tr(
-                                    "Schraublöcher (Mitte der Eckzellen)",
-                                    "Screw holes (middle of the corner cells)",
-                                )
-                                .into(),
-                                checked: o.mount.screws,
-                                enabled: true,
-                            },
-                            Node::Checkbox {
-                                id: "connectors".into(),
-                                label: tr("Schwalbenschwanz zwischen den Teilen", "Dovetails between the pieces")
-                                    .into(),
-                                checked: o.mount.connectors,
-                                enabled: true,
-                            },
-                            Node::Checkbox {
-                                id: "skadis".into(),
-                                label: tr(
-                                    "Haken für IKEA Skadis (oben, zum Einschieben)",
-                                    "Hooks for IKEA Skadis (top edge, slide in)",
-                                )
-                                .into(),
-                                checked: o.mount.skadis,
-                                enabled: true,
-                            },
-                        ]),
-                    ),
-                ],
-                submit: None,
-            }
-        } else {
-            Node::Form {
-                id: "plate".into(),
-                rows: vec![
-                    row(
-                        tr("Platte", "Plate"),
-                        select(
-                            "floor",
-                            &[
-                                ("open", tr("offener Rahmen", "open frame")),
-                                ("solid", tr("mit Boden", "with floor")),
-                                ("magnets", tr("Boden mit Magnetlöchern", "floor with magnet holes")),
-                            ],
-                            match o.floor {
-                                PlateFloor::Open => "open",
-                                PlateFloor::Solid => "solid",
-                                PlateFloor::Magnets => "magnets",
-                            },
-                        ),
-                    ),
-                    row(
-                        tr("Boden", "Floor"),
-                        Node::row(vec![
-                            select(
-                                "style",
-                                &[
-                                    ("skeleton", tr("skelettiert (Pads)", "skeleton (pads)")),
-                                    ("full", tr("voll", "full")),
-                                ],
-                                if o.style == PlateStyle::Full { "full" } else { "skeleton" },
-                            ),
-                            Node::Checkbox {
-                                id: "magnets_below".into(),
-                                label: tr("Magnete von unten", "Magnets from below").into(),
-                                checked: has_floor && o.magnets_below,
-                                enabled: has_floor,
-                            },
-                        ]),
-                    ),
-                    row(
-                        tr("Befestigung", "Mounting"),
-                        Node::row(vec![
-                            Node::Checkbox {
-                                id: "screws".into(),
-                                label: tr(
-                                    "Schraublöcher (gesenkt, in den Ecken)",
-                                    "Screw holes (countersunk, in the corners)",
-                                )
-                                .into(),
-                                checked: has_floor && o.mount.screws,
-                                enabled: has_floor,
-                            },
-                            Node::Checkbox {
-                                id: "connectors".into(),
-                                label: tr("Schwalbenschwanz zwischen den Teilen", "Dovetails between the pieces")
-                                    .into(),
-                                checked: has_floor && o.mount.connectors,
-                                enabled: has_floor,
-                            },
-                        ]),
-                    ),
-                ],
-                submit: None,
-            }
-        };
-        let mut output_rows = vec![
-            row(
-                tr("Drucker", "Printer"),
-                Node::Select {
-                    id: "printer".into(),
-                    options: printers.iter().map(|(v, l)| Choice { value: v.clone(), label: l.clone() }).collect(),
-                    selected: s.project.bed.name.clone(),
-                    enabled: true,
-                },
-            ),
-            row(
+        plate.push(row(
+            tr("Drucker", "Printer"),
+            Node::Select {
+                id: "printer".into(),
+                options: printers.iter().map(|(v, l)| Choice { value: v.clone(), label: l.clone() }).collect(),
+                selected: s.project.bed.name.clone(),
+                enabled: true,
+            },
+        ));
+        if let Some(p) = plan {
+            let pieces =
+                p.parts.iter().filter(|b| matches!(b.part, PartSpec::Plate { .. })).map(|b| b.quantity).sum::<u32>();
+            plate.push(hint(tf!(
+                "die Platte wird für sein Bett in {pieces} Teile geschnitten",
+                "the plate is cut into {pieces} pieces for its bed"
+            )));
+        }
+        plate.push(row(
+            tr("Magnetloch", "Magnet hole"),
+            Node::row(vec![
+                Node::mm("magnet_d", s.project.profile.magnet.d, 2.0, 12.0),
+                times(),
+                Node::mm("magnet_h", s.project.profile.magnet.h, 0.5, 6.0),
+            ]),
+        ));
+        plate.push(hint(
+            tr("Ø × Tiefe; die Kalibrierteile zeigen, was passt", "Ø × depth; the calibration pieces show what fits")
+                .into(),
+        ));
+        section(&mut nodes, if wall { tr("Wandplatte", "Wall plate") } else { tr("Platte", "Plate") });
+        nodes.push(Node::Form { id: "plate".into(), rows: plate, submit: None });
+
+        let output = Node::Form {
+            id: "output".into(),
+            rows: vec![row(
                 tr("Drucklisten", "Print lists"),
                 select(
                     "lists",
                     &[
                         ("both", tr("Teile und Druckbetten", "Parts and print beds")),
-                        ("parts", tr("nur Teile (STL × Anzahl)", "parts only (STL × quantity)")),
-                        ("beds", tr("nur Druckbetten (3MF)", "print beds only (3MF)")),
+                        ("parts", tr("nur Teile (STL × Anzahl)", "Parts only (STL × quantity)")),
+                        ("beds", tr("nur Druckbetten (3MF)", "Print beds only (3MF)")),
                     ],
                     match s.lists {
                         ListMode::Both => "both",
@@ -1040,27 +1215,15 @@ impl DrawerPanel {
                         ListMode::Beds => "beds",
                     },
                 ),
-            ),
-            row(tr("Magnetloch Ø", "Magnet hole Ø"), Node::mm("magnet_d", s.project.profile.magnet.d, 2.0, 12.0)),
-            row(
-                tr("Magnetloch Tiefe", "Magnet hole depth"),
-                Node::mm("magnet_h", s.project.profile.magnet.h, 0.5, 6.0),
-            ),
-        ];
-        if s.project.options.kind == Kind::Wall {
-            // What the wall calibration blocks find out: the play round the hook, how firmly
-            // the latch holds (0 leaves it out).
-            let profile = &s.project.profile;
-            output_rows.push(row(tr("Hakenspiel", "Hook play"), Node::mm("hook_gap", profile.hook_gap, 0.1, 0.8)));
-            output_rows.push(row(tr("Raste", "Latch"), Node::mm("detent", profile.detent, 0.0, 1.0)));
-        }
-        let output = Node::Form { id: "output".into(), rows: output_rows, submit: None };
+            )],
+            submit: None,
+        };
         let tab = |label: &str, children: Vec<Node>| Tab { label: label.into(), children };
         Node::Tabs {
             id: "left_tabs".into(),
             selected: s.tab.min(2),
             tabs: vec![
-                tab(tr("Projekt", "Project"), vec![drawer, plate]),
+                tab(tr("Projekt", "Project"), nodes),
                 tab(tr("Belegung", "Layout"), self.compartments(s, plan)),
                 tab(tr("Ausgabe", "Output"), vec![output]),
             ],
@@ -1311,8 +1474,9 @@ impl DrawerPanel {
                     b.name.clone(),
                     size_text(b.size, 1, "×"),
                     b.quantity.to_string(),
+                    // ✔, not ✓: Windows' own font has no ✓.
                     if s.project.bed.fits(b.size[0], b.size[1]) {
-                        "✓".into()
+                        "✔".into()
                     } else {
                         tr("zu groß", "too big").into()
                     },
@@ -1323,9 +1487,9 @@ impl DrawerPanel {
             id: "parts".into(),
             columns: vec![
                 TableColumn { title: tr("Teil", "Part").into(), width: None, numeric: false },
-                TableColumn { title: "mm".into(), width: None, numeric: false },
-                TableColumn { title: tr("Stk.", "Qty").into(), width: Some(36.0), numeric: true },
-                TableColumn { title: tr("Bett", "Bed").into(), width: Some(52.0), numeric: false },
+                TableColumn { title: tr("Größe (mm)", "Size (mm)").into(), width: None, numeric: false },
+                TableColumn { title: tr("Stk.", "Qty").into(), width: Some(40.0), numeric: true },
+                TableColumn { title: tr("Bett", "Bed").into(), width: Some(64.0), numeric: false },
             ],
             rows,
             selected: s.selected_part.map(|i| i.to_string()),
@@ -1378,6 +1542,22 @@ impl DrawerPanel {
             ("div_x", Some(n), ..) => self.edit_selected(|p| p.bin.dividers[0] = n.clamp(1, 12)),
             ("div_y", Some(n), ..) => self.edit_selected(|p| p.bin.dividers[1] = n.clamp(1, 12)),
             ("label_tab", _, Some(on), _) => self.edit_selected(|p| p.bin.label_tab = on),
+            ("label_shelf", _, _, Some(t)) => self.edit_selected(|p| {
+                p.bin.label_tab = t != "none";
+                if p.bin.label_tab {
+                    p.bin.label_side = side_of(&t);
+                }
+            }),
+            ("is", _, _, Some(t)) => {
+                let wall = self.with_plan(|p| p.kind == Kind::Wall).unwrap_or(false);
+                // A holder to start from: the first of its kind's list; a bin drops the holder.
+                let first = holder_choices(wall, "").first().map(|c| c.value.clone()).unwrap_or_default();
+                self.edit_selected(|p| match (t.as_str(), p.holder.is_some()) {
+                    ("holder", false) => set_holder(p, &first),
+                    ("bin", true) => set_holder(p, "none"),
+                    _ => {}
+                })
+            }
             ("label_side", _, _, Some(t)) => self.edit_selected(|p| p.bin.label_side = side_of(&t)),
             (f, _, Some(on), _) if f.starts_with("scoop_") => {
                 let side = side_of(&f[6..]);
@@ -1720,32 +1900,67 @@ impl DrawerPanel {
         let small = |text: String| Node::Label { text, style: TextStyle::Small };
         let row = |label: &str, node: Node| FormRow { label: label.into(), node };
         let plain = first.holder.is_none();
-        let mut rows = vec![row(
+        let mut rows = Vec::new();
+        if chosen.len() == 1 {
+            rows.push(row(
+                tr("Beschriftung", "Caption"),
+                Node::TextInput {
+                    id: "sel_label".into(),
+                    value: first.label.clone().unwrap_or_default(),
+                    hint: Some(tr("Name im Plan", "Name in the plan").into()),
+                    multiline: false,
+                    enabled: true,
+                },
+            ));
+        }
+        // A bin or a holder: below this, only the one's settings.
+        rows.push(row(
+            tr("Das ist", "This is a"),
+            radio(
+                "sel_is",
+                &[
+                    ("bin", if wall { tr("Ablage", "Tray") } else { tr("Bin", "Bin") }),
+                    ("holder", tr("Halter", "Holder")),
+                ],
+                if plain { "bin" } else { "holder" },
+            ),
+        ));
+        let holder = holder_id(first);
+        if !plain {
+            rows.push(row(
+                tr("Halter", "Holder"),
+                Node::Select {
+                    id: "sel_holder".into(),
+                    options: holder_choices(wall, holder),
+                    selected: holder.into(),
+                    enabled: true,
+                },
+            ));
+        }
+        rows.push(row(
             if wall { tr("Ausladung", "Reach") } else { tr("Höhe", "Height") },
             Node::row(vec![
                 int("sel_units", first.bin.units, 1, p.heights.max.max(1)),
-                small(tf!("Einheiten = {:.0} mm", "units = {:.0} mm", f64::from(first.bin.units) * UNIT)),
+                small(tf!("Einheiten · {:.0} mm", "units · {:.0} mm", f64::from(first.bin.units) * UNIT)),
             ]),
-        )];
+        ));
         if plain && wall {
             rows.push(row(
-                tr("Fächer quer × in die Tiefe", "Compartments across × front to back"),
+                tr("Fächer (quer × in die Tiefe)", "Compartments (across × front to back)"),
                 Node::row(vec![
                     int("sel_div_x", first.bin.dividers[0], 1, 12),
                     int("sel_div_y", first.bin.dividers[1], 1, 12),
                 ]),
             ));
             rows.push(row(
-                tr("Ausstattung", "Features"),
-                Node::row(vec![
-                    check(
-                        "sel_hopper",
-                        tr("Schütte (vorne niedrig, schräg)", "Hopper (low, slanted front)"),
-                        first.bin.hopper,
-                    ),
-                    check("sel_open_front", tr("vorne offen", "open front"), first.bin.open_front),
-                ]),
+                tr("Dazu", "Add"),
+                check(
+                    "sel_hopper",
+                    tr("Schütte (vorne niedrig, schräg)", "Hopper (low, slanted front)"),
+                    first.bin.hopper,
+                ),
             ));
+            rows.push(row("", check("sel_open_front", tr("vorne offen", "Open front"), first.bin.open_front)));
             rows.push(row(
                 tr("Gravur", "Engraving"),
                 Node::TextInput {
@@ -1759,60 +1974,64 @@ impl DrawerPanel {
         }
         if plain && !wall {
             rows.push(row(
-                tr("Fächer quer × längs", "Compartments across × deep"),
+                tr("Fächer (quer × längs)", "Compartments (across × deep)"),
                 Node::row(vec![
                     int("sel_div_x", first.bin.dividers[0], 1, 12),
                     int("sel_div_y", first.bin.dividers[1], 1, 12),
                 ]),
             ));
-            let side_select = |id: &str, side: Side| Node::Select {
-                id: id.into(),
-                options: [
-                    ("back", tr("hinten", "back")),
-                    ("front", tr("vorne", "front")),
-                    ("left", tr("links", "left")),
-                    ("right", tr("rechts", "right")),
-                ]
-                .iter()
-                .map(|(v, l)| Choice { value: (*v).into(), label: (*l).into() })
-                .collect(),
-                selected: side_value(side).into(),
-                enabled: true,
-            };
-            let mut label = vec![check("sel_label_tab", tr("Label-Lasche", "Label shelf"), first.bin.label_tab)];
-            if first.bin.label_tab {
-                label.push(side_select("sel_label_side", first.bin.label_side));
-            }
-            rows.push(row("Label", Node::row(label)));
+            rows.push(row(
+                tr("Label-Lasche", "Label shelf"),
+                Node::Select {
+                    id: "sel_label_shelf".into(),
+                    options: [
+                        ("none", tr("keine", "None")),
+                        ("back", tr("hinten", "Back")),
+                        ("front", tr("vorne", "Front")),
+                        ("left", tr("links", "Left")),
+                        ("right", tr("rechts", "Right")),
+                    ]
+                    .iter()
+                    .map(|(v, l)| Choice { value: (*v).into(), label: (*l).into() })
+                    .collect(),
+                    selected: if first.bin.label_tab { side_value(first.bin.label_side) } else { "none" }.into(),
+                    enabled: true,
+                },
+            ));
+            // The sides with a scoop, each a button that is lit when it has one.
             let scoops = first.bin.scoops();
             rows.push(row(
                 tr("Griffmulde", "Scoop"),
                 Node::row(
                     [
-                        (Side::Front, tr("vorne", "front")),
-                        (Side::Back, tr("hinten", "back")),
-                        (Side::Left, tr("links", "left")),
-                        (Side::Right, tr("rechts", "right")),
+                        (Side::Front, tr("vorne", "Front")),
+                        (Side::Back, tr("hinten", "Back")),
+                        (Side::Left, tr("links", "Left")),
+                        (Side::Right, tr("rechts", "Right")),
                     ]
                     .iter()
-                    .map(|(side, l)| check(&format!("sel_scoop_{}", side_value(*side)), l, scoops.contains(side)))
+                    .map(|(side, l)| Node::Button {
+                        id: format!("sel_scoopbtn_{}", side_value(*side)),
+                        label: (*l).into(),
+                        primary: scoops.contains(side),
+                        enabled: true,
+                    })
                     .collect(),
                 ),
             ));
-            let mut extras = vec![
-                check("sel_lid", tr("Deckel mitdrucken", "Print a lid"), first.lid),
-                check("sel_open_front", tr("vorne offen", "open front"), first.bin.open_front),
+            rows.push(row(tr("Dazu", "Add"), check("sel_lid", tr("Deckel", "Lid"), first.lid)));
+            rows.push(row("", check("sel_open_front", tr("vorne offen", "Open front"), first.bin.open_front)));
+            rows.push(row(
+                "",
                 check("sel_fingers", tr("Fingerausschnitte", "Finger notches"), first.bin.finger_cutouts),
-                check("sel_window", tr("Fenster vorne", "Front window"), first.bin.window.is_some()),
-            ];
+            ));
+            rows.push(row("", check("sel_window", tr("Fenster vorne", "Front window"), first.bin.window.is_some())));
             if p.grid.zones.contains(&Zone::Edge) {
-                extras.push(check(
-                    "sel_edges",
-                    tr("Rand nutzen", "Use the margin"),
-                    !first.edges.off.iter().all(|&o| o),
+                rows.push(row(
+                    "",
+                    check("sel_edges", tr("Rand nutzen", "Use the margin"), !first.edges.off.iter().all(|&o| o)),
                 ));
             }
-            rows.push(row(tr("Ausstattung", "Features"), Node::row(extras)));
             if first.lid {
                 rows.push(row(
                     tr("Deckel-Beschriftung", "Lid text"),
@@ -1837,7 +2056,7 @@ impl DrawerPanel {
                     Node::row(vec![
                         Node::mm("sel_window_w", w.width, 6.0, 200.0),
                         small(tr("breit", "wide").into()),
-                        Node::mm("sel_window_angle", w.angle, 0.0, 45.0),
+                        degrees("sel_window_angle", w.angle, 0.0, 45.0),
                         small(tr("° schräg", "° slant").into()),
                     ]),
                 ));
@@ -1855,35 +2074,6 @@ impl DrawerPanel {
                 },
             ));
         }
-        if chosen.len() == 1 {
-            rows.push(row(
-                tr("Beschriftung", "Caption"),
-                Node::TextInput {
-                    id: "sel_label".into(),
-                    value: first.label.clone().unwrap_or_default(),
-                    hint: Some(tr("Name im Plan", "Name in the plan").into()),
-                    multiline: false,
-                    enabled: true,
-                },
-            ));
-        }
-        let holder = holder_id(first);
-        let none =
-            if wall { tr("keiner (Ablage)", "none (tray)") } else { tr("keiner (normaler Bin)", "none (plain bin)") };
-        let mut options = vec![Choice { value: "none".into(), label: none.into() }];
-        options.extend(
-            catalog()
-                .iter()
-                .filter(|c| c.holder.is_wall() == wall)
-                .map(|c| Choice { value: c.id.into(), label: lang::label(c.id, c.label) }),
-        );
-        if holder == "custom" {
-            options.push(Choice { value: "custom".into(), label: tr("eigener Halter", "custom holder").into() });
-        }
-        rows.push(row(
-            tr("Halter", "Holder"),
-            Node::Select { id: "sel_holder".into(), options, selected: holder.into(), enabled: true },
-        ));
         let shape_select = |id: &str, shape: HoleShape| Node::Select {
             id: id.into(),
             options: [
@@ -1937,7 +2127,13 @@ impl DrawerPanel {
             Some(HolderSpec::Row(r)) => {
                 let mut options =
                     vec![Choice { value: String::new(), label: tr("Satz laden …", "Load a set …").into() }];
-                options.extend(sets().iter().map(|s| Choice { value: s.id.into(), label: lang::label(s.id, s.label) }));
+                // Sets of rows only: a set of another kind would turn the holder into that kind.
+                options.extend(
+                    sets()
+                        .iter()
+                        .filter(|s| matches!(s.holder, HolderSpec::Row(_)))
+                        .map(|s| Choice { value: s.id.into(), label: lang::label(s.id, s.label) }),
+                );
                 rows.push(row(
                     tr("Satz", "Set"),
                     Node::Select { id: "sel_row_set".into(), options, selected: String::new(), enabled: true },
@@ -1985,7 +2181,7 @@ impl DrawerPanel {
                 if r.pegs.is_none() {
                     rows.push(row(
                         tr("Neigung nach hinten (°)", "Lean back (°)"),
-                        Node::mm("sel_row_tilt", r.tilt, 0.0, 30.0),
+                        degrees("sel_row_tilt", r.tilt, 0.0, 30.0),
                     ));
                 }
                 rows.push(row(
@@ -2069,7 +2265,7 @@ impl DrawerPanel {
                         enabled: true,
                     },
                 ));
-                rows.push(row(tr("Neigung (°)", "Slope (°)"), Node::mm("sel_cradle_angle", c.angle, 0.0, 30.0)));
+                rows.push(row(tr("Neigung (°)", "Slope (°)"), degrees("sel_cradle_angle", c.angle, 0.0, 30.0)));
                 rows.push(row(tr("Spiel", "Clearance"), Node::mm("sel_cradle_clear", c.clearance, 0.0, 5.0)));
                 rows.push(row(
                     tr("Stufen", "Steps"),
@@ -2268,7 +2464,7 @@ impl DrawerPanel {
                         ));
                         rows.push(row(
                             tr("Neigung oben von der Wand weg (°)", "Top leaning away from the wall (°)"),
-                            Node::mm("sel_wh_tilt", x.tilt, 0.0, 30.0),
+                            degrees("sel_wh_tilt", x.tilt, 0.0, 30.0),
                         ));
                         rows.push(row(
                             tr("Spiel je Loch", "Clearance per hole"),
@@ -2310,7 +2506,7 @@ impl DrawerPanel {
                         ));
                         rows.push(row(
                             tr("Neigung oben zur Wand (°)", "Top leaning towards the wall (°)"),
-                            Node::mm("sel_wc_angle", x.angle, 0.0, 30.0),
+                            degrees("sel_wc_angle", x.angle, 0.0, 30.0),
                         ));
                         rows.push(row(tr("Spiel", "Clearance"), Node::mm("sel_wc_clear", x.clearance, 0.0, 5.0)));
                         rows.push(row(
@@ -2503,7 +2699,7 @@ impl DrawerPanel {
         Some(Node::Group {
             title: Some(title),
             collapsible: false,
-            children: vec![Node::Form { id: "selected".into(), rows, submit: None }],
+            children: vec![Node::Form { id: "selected".into(), rows: tidy(rows), submit: None }],
         })
     }
 
@@ -2741,7 +2937,7 @@ impl GuestPanel for DrawerPanel {
     }
 
     fn render(&self) -> String {
-        lang::set(&guest::info().language);
+        lang::set(&crate::host_info().language);
         if self.plan.borrow().is_none() {
             self.replan();
         }
@@ -2801,7 +2997,7 @@ impl GuestPanel for DrawerPanel {
                     )
                 };
                 left.push(Node::Label { text, style: TextStyle::Small });
-                let language = guest::info().language;
+                let language = crate::host_info().language;
                 for w in &p.warnings {
                     left.push(Node::Notice { level: Level::Warn, text: w.text(&language) });
                 }
@@ -2936,7 +3132,7 @@ impl GuestPanel for DrawerPanel {
     }
 
     fn event(&self, event: String) -> String {
-        lang::set(&guest::info().language);
+        lang::set(&crate::host_info().language);
         let Ok(event) = serde_json::from_str::<Event>(&event) else { return guest::effects(&[]) };
         let mut effects = match event {
             Event::Changed { id, value } if id.starts_with("mixn:") => {
@@ -2981,6 +3177,25 @@ impl GuestPanel for DrawerPanel {
                 self.edit_selected(|p| p.bin.cutouts.clear());
                 Vec::new()
             }
+            Event::Click { id } if id.starts_with("sel_scoopbtn_") => {
+                // A scoop side's button: on when it was off, off when it was on.
+                let side = side_of(&id["sel_scoopbtn_".len()..]);
+                let first = self.state.borrow().selected_items.first().cloned();
+                let on = !first
+                    .and_then(|id| self.index_of(&id))
+                    .and_then(|i| self.state.borrow().project.placements.get(i).map(|p| p.bin.scoops().contains(&side)))
+                    .unwrap_or(false);
+                self.edit_selected(|p| {
+                    let mut sides = p.bin.scoops();
+                    sides.retain(|s| *s != side);
+                    if on {
+                        sides.push(side);
+                    }
+                    p.bin.scoop = if sides.is_empty() { 0 } else { p.bin.scoop.max(60) };
+                    p.bin.scoop_sides = sides;
+                });
+                Vec::new()
+            }
             Event::Click { id } if id == "sel_row_add" => self.row_count(true),
             Event::Click { id } if id == "sel_row_del" => self.row_count(false),
             Event::Changed { id, value } => {
@@ -3017,7 +3232,8 @@ impl GuestPanel for DrawerPanel {
                             }
                         }
                         ("cover", _) => {
-                            o.cover = if value.as_bool().unwrap_or(false) { Cover::Partial } else { Cover::Exact }
+                            let partial = value.as_bool().unwrap_or(text.as_deref() == Some("partial"));
+                            o.cover = if partial { Cover::Partial } else { Cover::Exact }
                         }
                         ("magnet_d", Some(v)) => s.project.profile.magnet.d = v,
                         ("magnet_h", Some(v)) => s.project.profile.magnet.h = v,
@@ -3059,7 +3275,7 @@ impl GuestPanel for DrawerPanel {
                                 if text.as_deref() == Some("full") { PlateStyle::Full } else { PlateStyle::Skeleton }
                         }
                         ("magnets_below", _) => o.magnets_below = value.as_bool().unwrap_or(false),
-                        ("hooks", _) => o.hooks = value.as_bool().unwrap_or(true),
+                        ("hooks", _) => o.hooks = value.as_bool().unwrap_or(text.as_deref() != Some("magnets")),
                         ("screws", _) => o.mount.screws = value.as_bool().unwrap_or(false),
                         ("connectors", _) => o.mount.connectors = value.as_bool().unwrap_or(false),
                         ("skadis", _) => o.mount.skadis = value.as_bool().unwrap_or(false),
@@ -3206,4 +3422,260 @@ fn size_text(size: [f64; 3], decimals: usize, sep: &str) -> String {
         if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
     })
     .join(sep)
+}
+
+/// The panel driven as a user would: it is opened, things are picked, typed and clicked, and
+/// what it shows is read back from the view it renders.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meshgrove_plugin_api::ui::GridChange;
+
+    fn open() -> DrawerPanel {
+        DrawerPanel::new("drawer".into(), None)
+    }
+
+    fn view(panel: &DrawerPanel) -> Value {
+        serde_json::from_str(&panel.render()).unwrap()
+    }
+
+    fn send(panel: &DrawerPanel, event: Event) {
+        panel.event(serde_json::to_string(&event).unwrap());
+    }
+
+    fn change(panel: &DrawerPanel, id: &str, value: Value) {
+        send(panel, Event::Changed { id: id.into(), value });
+    }
+
+    fn click(panel: &DrawerPanel, id: &str) {
+        send(panel, Event::Click { id: id.into() });
+    }
+
+    /// Every node of the view, depth first, hidden tabs included.
+    fn nodes(v: &Value) -> Vec<&Value> {
+        let mut out = Vec::new();
+        let mut stack = vec![v];
+        while let Some(n) = stack.pop() {
+            match n {
+                Value::Object(map) => {
+                    if map.contains_key("type") {
+                        out.push(n);
+                    }
+                    stack.extend(map.values());
+                }
+                Value::Array(items) => stack.extend(items),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn by_id<'a>(v: &'a Value, id: &str) -> Option<&'a Value> {
+        nodes(v).into_iter().find(|n| n["id"] == id)
+    }
+
+    /// The labels of every form row in the view.
+    fn labels(v: &Value) -> Vec<String> {
+        nodes(v)
+            .into_iter()
+            .filter(|n| n["type"] == "form")
+            .flat_map(|f| f["rows"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap().to_owned()))
+            .collect()
+    }
+
+    /// Selects the first bin of the plan, as a click on it in the grid does.
+    fn select_first_bin(panel: &DrawerPanel) -> String {
+        let v = view(panel);
+        let grid = by_id(&v, "grid").expect("the grid");
+        let item = grid["items"][0]["id"].as_str().unwrap().to_owned();
+        send(panel, Event::Grid { id: "grid".into(), change: GridChange::Selected { items: vec![item.clone()] } });
+        item
+    }
+
+    /// The tidy-up rules hold for every kind, also after switching kinds back and forth.
+    #[test]
+    fn every_kind_shows_tidy_forms() {
+        let panel = open();
+        for kind in ["wall", "surface", "drawer", "wall", "drawer", "surface"] {
+            change(&panel, "kind", json!(kind));
+            let v = view(&panel);
+            assert_eq!(by_id(&v, "kind").unwrap()["selected"], kind);
+            for label in labels(&v) {
+                assert!(!label.contains('('), "{kind}: a long label stays: {label:?}");
+                assert!(label.chars().count() <= 16, "{kind}: a label longer than 16 letters: {label:?}");
+            }
+            // A checkbox never shares a row with a field.
+            for row in nodes(&v).into_iter().filter(|n| n["type"] == "row") {
+                let kinds: Vec<&str> =
+                    row["children"].as_array().unwrap().iter().map(|c| c["type"].as_str().unwrap()).collect();
+                if kinds.contains(&"checkbox") {
+                    assert!(kinds.iter().all(|k| *k == "checkbox"), "{kind}: a checkbox beside a field: {kinds:?}");
+                }
+            }
+            match kind {
+                "drawer" => {
+                    assert!(by_id(&v, "align_x").is_some_and(|n| n["type"] == "radio"));
+                    assert!(by_id(&v, "cells_x").is_none() && by_id(&v, "hooks").is_none());
+                }
+                "surface" => assert!(by_id(&v, "cells_x").is_some() && by_id(&v, "align_x").is_none()),
+                _ => {
+                    assert!(by_id(&v, "hooks").is_some_and(|n| n["type"] == "radio"));
+                    assert!(by_id(&v, "skadis").is_some() && by_id(&v, "align_x").is_none());
+                }
+            }
+            // The printer and the magnet hole are with the plate now, not on Output.
+            assert!(by_id(&v, "printer").is_some() && by_id(&v, "magnet_d").is_some());
+        }
+    }
+
+    /// Mounting needs a floor: with an open frame its checkboxes are not there at all.
+    #[test]
+    fn what_needs_a_floor_is_hidden_without_one() {
+        let panel = open();
+        change(&panel, "floor", json!("open"));
+        let v = view(&panel);
+        for id in ["screws", "connectors", "magnets_below", "style"] {
+            assert!(by_id(&v, id).is_none(), "{id} shows with an open frame");
+        }
+        change(&panel, "floor", json!("solid"));
+        let v = view(&panel);
+        for id in ["screws", "connectors", "magnets_below", "style"] {
+            assert!(by_id(&v, id).is_some(), "{id} is missing with a floor");
+        }
+        change(&panel, "screws", json!(true));
+        change(&panel, "floor", json!("open"));
+        change(&panel, "floor", json!("magnets"));
+        assert_eq!(by_id(&view(&panel), "screws").unwrap()["checked"], true, "the choice is kept");
+    }
+
+    /// Cells may stay free: the radio sets it, and back again.
+    #[test]
+    fn the_cells_radio_switches_cover() {
+        let panel = open();
+        change(&panel, "cover", json!("partial"));
+        assert_eq!(panel.state.borrow().project.options.cover, Cover::Partial);
+        assert_eq!(by_id(&view(&panel), "cover").unwrap()["selected"], "partial");
+        change(&panel, "cover", json!("exact"));
+        assert_eq!(panel.state.borrow().project.options.cover, Cover::Exact);
+    }
+
+    /// A bin becomes a holder and back; V-slots and rings can be picked from the list.
+    #[test]
+    fn a_bin_turns_into_each_kind_of_holder_and_back() {
+        let panel = open();
+        select_first_bin(&panel);
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "sel_is").unwrap()["selected"], "bin");
+        assert!(by_id(&v, "sel_holder").is_none(), "no holder list on a plain bin");
+        assert!(by_id(&v, "sel_label_shelf").is_some());
+
+        change(&panel, "sel_is", json!("holder"));
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "sel_is").unwrap()["selected"], "holder");
+        let list = by_id(&v, "sel_holder").expect("the holder list");
+        let options = list["options"].as_array().unwrap();
+        assert!(options.iter().all(|o| o["label"].as_str().unwrap().contains(" · ")), "grouped: {options:?}");
+        for value in ["vslots", "rings"] {
+            assert!(options.iter().any(|o| o["value"] == value), "{value} missing");
+        }
+        assert!(by_id(&v, "sel_label_shelf").is_none(), "bin settings stay with the bin");
+
+        for (holder, field) in [("vslots", "sel_vslot_clear"), ("rings", "sel_ring_d"), ("aa", "sel_hole_d")] {
+            change(&panel, "sel_holder", json!(holder));
+            let v = view(&panel);
+            assert_eq!(by_id(&v, "sel_holder").unwrap()["selected"], holder);
+            assert!(by_id(&v, field).is_some(), "{holder}: {field} missing");
+            // The selected value is one of the list's own.
+            let list = by_id(&v, "sel_holder").unwrap();
+            assert!(list["options"].as_array().unwrap().iter().any(|o| o["value"] == holder));
+        }
+
+        change(&panel, "sel_is", json!("bin"));
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "sel_is").unwrap()["selected"], "bin");
+        assert!(by_id(&v, "sel_hole_d").is_none());
+    }
+
+    /// The wall's holder list offers wall holders only.
+    #[test]
+    fn a_wall_offers_wall_holders() {
+        let panel = open();
+        change(&panel, "kind", json!("wall"));
+        change(&panel, "cover", json!("partial"));
+        // A wall starts empty: draw a part.
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Created { x: 0.0, y: 0.0, w: 2.0, h: 2.0 } });
+        select_first_bin(&panel);
+        change(&panel, "sel_is", json!("holder"));
+        let v = view(&panel);
+        let list = by_id(&v, "sel_holder").expect("the holder list");
+        let values: Vec<&str> =
+            list["options"].as_array().unwrap().iter().map(|o| o["value"].as_str().unwrap()).collect();
+        assert!(values.iter().all(|v| v.starts_with("wall_")), "{values:?}");
+    }
+
+    /// A drawer's holder on a wall (the kind switched after it was set) stays in the list,
+    /// marked, instead of showing as a bare id.
+    #[test]
+    fn a_holder_of_the_other_kind_stays_in_the_list_marked() {
+        let panel = open();
+        select_first_bin(&panel);
+        change(&panel, "sel_is", json!("holder"));
+        change(&panel, "sel_holder", json!("aa"));
+        change(&panel, "kind", json!("wall"));
+        let v = view(&panel);
+        let list = by_id(&v, "sel_holder").expect("the holder list");
+        let chosen = list["options"].as_array().unwrap().iter().find(|o| o["value"] == list["selected"]);
+        let label = chosen.expect("the chosen holder is in the list")["label"].as_str().unwrap();
+        assert!(label.starts_with("Not for a wall · "), "{label}");
+    }
+
+    /// The label shelf is one choice: none or a side.
+    #[test]
+    fn the_label_shelf_is_none_or_a_side() {
+        let panel = open();
+        select_first_bin(&panel);
+        for side in ["front", "left", "none", "back"] {
+            change(&panel, "sel_label_shelf", json!(side));
+            assert_eq!(by_id(&view(&panel), "sel_label_shelf").unwrap()["selected"], side);
+        }
+    }
+
+    /// A scoop side's button lights up on a click and goes dark on the next.
+    #[test]
+    fn scoop_buttons_toggle() {
+        let panel = open();
+        select_first_bin(&panel);
+        let lit = |panel: &DrawerPanel, side: &str| {
+            // (An unlit button leaves `primary` out.)
+            by_id(&view(panel), &format!("sel_scoopbtn_{side}")).expect("the button")["primary"]
+                .as_bool()
+                .unwrap_or(false)
+        };
+        let back = lit(&panel, "back");
+        click(&panel, "sel_scoopbtn_back");
+        assert_eq!(lit(&panel, "back"), !back);
+        click(&panel, "sel_scoopbtn_left");
+        assert!(lit(&panel, "left"));
+        click(&panel, "sel_scoopbtn_back");
+        assert_eq!(lit(&panel, "back"), back);
+        assert!(lit(&panel, "left"), "other sides stay");
+    }
+
+    /// Angles show degrees, not millimetres.
+    #[test]
+    fn angles_are_degrees() {
+        let panel = open();
+        select_first_bin(&panel);
+        change(&panel, "sel_window", json!(true));
+        assert_eq!(by_id(&view(&panel), "sel_window_angle").unwrap()["unit"], "degrees");
+        change(&panel, "sel_is", json!("holder"));
+        change(&panel, "sel_holder", json!("row"));
+        assert_eq!(by_id(&view(&panel), "sel_row_tilt").map(|n| n["unit"].clone()), Some(json!("degrees")));
+    }
+
+    /// In English a new project is named in English.
+    #[test]
+    fn a_new_project_is_named_in_the_host_s_language() {
+        assert_eq!(open().state.borrow().project.drawer.name, "Drawer");
+    }
 }
