@@ -61,8 +61,6 @@ pub fn name_unnamed(placements: &mut [Placement], name_of: impl Fn(&Placement) -
     if placements.iter().any(|p| p.content.is_some()) {
         return false;
     }
-    // A kind of bin: everything but where it stands and whether it was put there by hand.
-    let kind = |p: &Placement| Placement { x: 0, y: 0, pinned: false, ..p.clone() };
     let mut kinds: Vec<(Placement, String)> = Vec::new();
     let mut changed = false;
     for p in placements.iter_mut() {
@@ -118,26 +116,187 @@ fn occupancy(placements: &[Placement], nx: u32, ny: u32) -> Occupancy {
     occ
 }
 
-/// Lays the contents out afresh on an `nx` × `ny` grid: copies put somewhere by hand stay,
-/// the others are packed (the tallest first, from the back), filling bins go (the planner fills
-/// again). Returns the new placements and the names of copies that found no room.
-pub fn arrange(placements: &[Placement], nx: u32, ny: u32) -> (Vec<Placement>, Vec<String>) {
-    let mut out: Vec<Placement> = placements.iter().filter(|p| p.content.is_some() && p.pinned).cloned().collect();
-    let mut occ = occupancy(&out, nx, ny);
-    let mut loose: Vec<&Placement> = placements.iter().filter(|p| p.content.is_some() && !p.pinned).collect();
-    // Stable: copies of one content stay together in their order.
-    loose.sort_by_key(|p| (std::cmp::Reverse(p.bin.units), std::cmp::Reverse(p.cells()[0] * p.cells()[1])));
-    let mut unplaced = Vec::new();
+/// The nearest free spot for `cells` to `from` (Manhattan distance; ties go to the back, then
+/// to the left).
+fn nearest(occ: &Occupancy, cells: [u32; 2], from: (u32, u32)) -> Option<(u32, u32)> {
+    (0..occ.ny)
+        .flat_map(|y| (0..occ.nx).map(move |x| (x, y)))
+        .filter(|&(x, y)| occ.free(x, y, cells))
+        .min_by_key(|&(x, y)| (x.abs_diff(from.0) + y.abs_diff(from.1), std::cmp::Reverse(y), x))
+}
+
+/// Packs `loose` around what `occ` holds, in the given order, scanning rows from the back
+/// (`by_rows`) or columns from the left; `None` when one finds no room.
+fn pack(occ: &Occupancy, loose: &[&Placement], by_rows: bool) -> Option<Vec<Placement>> {
+    let mut occ = occ.clone();
+    let mut out = Vec::with_capacity(loose.len());
     for p in loose {
-        match spot(&occ, p.cells()) {
-            Some((x, y)) => {
-                occ.take(x, y, p.cells());
-                out.push(Placement { x, y, ..p.clone() });
+        let cells = p.cells();
+        let (x, y) = if by_rows {
+            spot(&occ, cells)?
+        } else {
+            (0..occ.nx).find_map(|x| (0..occ.ny).rev().find(|&y| occ.free(x, y, cells)).map(|y| (x, y)))?
+        };
+        occ.take(x, y, cells);
+        out.push(Placement { x, y, ..(*p).clone() });
+    }
+    Some(out)
+}
+
+/// Packs `loose` around what `occ` holds by trying spot after spot (from the back) and going
+/// back when one finds no room; gives up after `budget` tries. The biggest go first.
+fn search(occ: &mut Occupancy, loose: &[&Placement], at: &mut Vec<(u32, u32)>, budget: &mut u32) -> bool {
+    let Some(p) = loose.get(at.len()) else { return true };
+    let cells = p.cells();
+    if cells[0] > occ.nx || cells[1] > occ.ny {
+        return false;
+    }
+    for y in (0..=occ.ny - cells[1]).rev() {
+        for x in 0..=occ.nx - cells[0] {
+            if *budget == 0 {
+                return false;
             }
-            None => unplaced.push(p.content.clone().unwrap_or_default()),
+            *budget -= 1;
+            if !occ.free(x, y, cells) {
+                continue;
+            }
+            occ.take(x, y, cells);
+            at.push((x, y));
+            if search(occ, loose, at, budget) {
+                return true;
+            }
+            at.pop();
+            occ.clear(x, y, cells);
         }
     }
-    (out, unplaced)
+    false
+}
+
+/// Lays the contents out afresh on an `nx` × `ny` grid: copies put somewhere by hand stay,
+/// the others are packed (the tallest first, from the back), filling bins go (the planner fills
+/// again). `None` when the copies cannot all be packed around the ones put by hand: then the
+/// layout is better left as it is, nothing is dropped.
+pub fn arrange(placements: &[Placement], nx: u32, ny: u32) -> Option<Vec<Placement>> {
+    let mut occ = Occupancy::new(nx, ny);
+    let mut out: Vec<Placement> = placements.iter().filter(|p| p.content.is_some()).cloned().collect();
+    let mut loose: Vec<usize> = Vec::new();
+    for (i, p) in out.iter().enumerate() {
+        // One put by hand where it no longer fits (a smaller drawer) is packed with the rest.
+        if p.pinned && occ.free(p.x, p.y, p.cells()) {
+            occ.take(p.x, p.y, p.cells());
+        } else {
+            loose.push(i);
+        }
+    }
+    // Sorting is stable: the copies of one content stay together in their order. The first
+    // order is the solver's; the others are tried when it leaves a copy without room.
+    type Key = fn(&Placement) -> (u32, u32);
+    let orders: [Key; 4] = [
+        |p| (p.bin.units, p.cells()[0] * p.cells()[1]),
+        |p| (p.cells()[0] * p.cells()[1], p.bin.units),
+        |p| (p.cells()[1], p.cells()[0]),
+        |p| (p.cells()[0], p.cells()[1]),
+    ];
+    for by_rows in [true, false] {
+        for key in orders {
+            let mut order = loose.clone();
+            order.sort_by_key(|&i| std::cmp::Reverse(key(&out[i])));
+            let refs: Vec<&Placement> = order.iter().map(|&i| &out[i]).collect();
+            if let Some(packed) = pack(&occ, &refs, by_rows) {
+                // In the order they were: the list of contents keeps its order.
+                for (i, p) in order.into_iter().zip(packed) {
+                    out[i] = p;
+                }
+                return Some(out);
+            }
+        }
+    }
+    // The quick ways leave one without room: search, the biggest first.
+    let mut order = loose;
+    order.sort_by_key(|&i| std::cmp::Reverse((out[i].cells()[0] * out[i].cells()[1], out[i].bin.units)));
+    let refs: Vec<&Placement> = order.iter().map(|&i| &out[i]).collect();
+    let mut at = Vec::new();
+    if !search(&mut occ, &refs, &mut at, &mut 200_000) {
+        return None;
+    }
+    for (i, (x, y)) in order.into_iter().zip(at) {
+        out[i].x = x;
+        out[i].y = y;
+    }
+    Some(out)
+}
+
+/// Puts copy `index` where `to` says (its spot, and its size when it was resized), by hand:
+/// arranging leaves it there. Filling bins under it give way; contents under it go to the
+/// nearest free spot. `Err` names a content that would find no room; nothing changes then.
+pub fn put(placements: &mut Vec<Placement>, index: usize, to: Placement, nx: u32, ny: u32) -> Result<(), String> {
+    let name = |p: &Placement| p.content.clone().unwrap_or_else(|| format!("{}×{}", p.cells()[0], p.cells()[1]));
+    let mut occ = Occupancy::new(nx, ny);
+    if index >= placements.len() || !occ.free(to.x, to.y, to.cells()) {
+        return Err(name(&to));
+    }
+    occ.take(to.x, to.y, to.cells());
+    let mut out = placements.clone();
+    out[index] = Placement { pinned: true, ..to };
+    // Contents clear of it stay; the ones under it move, the nearest first.
+    let mut displaced = Vec::new();
+    for (i, p) in out.iter().enumerate() {
+        if i == index || p.content.is_none() {
+            continue;
+        }
+        if occ.free(p.x, p.y, p.cells()) {
+            occ.take(p.x, p.y, p.cells());
+        } else {
+            displaced.push(i);
+        }
+    }
+    for &i in &displaced {
+        let cells = out[i].cells();
+        match nearest(&occ, cells, (out[i].x, out[i].y)) {
+            Some((x, y)) => {
+                occ.take(x, y, cells);
+                out[i].x = x;
+                out[i].y = y;
+            }
+            // No room nearby: the contents not put by hand are laid out afresh around it.
+            None => {
+                let first = name(&out[i]);
+                // Those under it were put by hand where it goes now: that spot is taken.
+                for &j in &displaced {
+                    out[j].pinned = false;
+                }
+                *placements = arrange(&out, nx, ny).ok_or(first)?;
+                return Ok(());
+            }
+        }
+    }
+    // Filling bins where a content stands now give way; the planner fills around again.
+    let mut kept = Vec::with_capacity(out.len());
+    for (i, p) in out.into_iter().enumerate() {
+        if i == index || p.content.is_some() {
+            kept.push(p);
+        } else if occ.free(p.x, p.y, p.cells()) {
+            occ.take(p.x, p.y, p.cells());
+            kept.push(p);
+        }
+    }
+    *placements = kept;
+    Ok(())
+}
+
+/// A kind of bin: everything but where it stands, whether it was put there by hand and its
+/// content.
+fn kind(p: &Placement) -> Placement {
+    Placement { x: 0, y: 0, pinned: false, content: None, ..p.clone() }
+}
+
+/// Gives filling bin `index` a content: `name` when that content is the same kind of bin (it
+/// is one copy more), else a new one with a number ("2×1 bin 2").
+pub fn give_content(placements: &mut [Placement], index: usize, name: &str) {
+    let Some(p) = placements.get(index) else { return };
+    let same = placements.iter().find(|q| q.content.as_deref() == Some(name)).is_some_and(|q| kind(q) == kind(p));
+    let name = if same { name.to_owned() } else { unique_name(placements, name) };
+    placements[index].content = Some(name);
 }
 
 /// Adds a copy of content `name` where there is room (filling bins count as room and give
@@ -276,8 +435,7 @@ mod tests {
         let mut pinned = bin(0, 0, 1, 1, Some("Pinned"));
         pinned.pinned = true;
         let p = vec![pinned.clone(), bin(1, 0, 2, 1, Some("Wide")), tall, bin(2, 1, 1, 1, None)];
-        let (out, unplaced) = arrange(&p, 4, 3);
-        assert!(unplaced.is_empty());
+        let out = arrange(&p, 4, 3).unwrap();
         assert!(out.iter().all(|p| p.content.is_some()), "filling bins go");
         assert!(out.contains(&pinned), "the pinned one stays where it was");
         let tall = out.iter().find(|p| p.content.as_deref() == Some("Tall")).unwrap();
@@ -286,10 +444,123 @@ mod tests {
     }
 
     #[test]
-    fn copies_that_find_no_room_are_named() {
+    fn arranging_never_drops_a_copy() {
+        // Two 2×2 on a 2×3 grid: one would find no room, so the layout stays as it is.
         let p = vec![bin(0, 0, 2, 2, Some("Big")), bin(0, 0, 2, 2, Some("Big"))];
-        let (out, unplaced) = arrange(&p, 2, 3);
-        assert_eq!((out.len(), unplaced), (1, vec!["Big".to_string()]));
+        assert_eq!(arrange(&p, 2, 3), None);
+        // A bin put in the middle by hand: rows from the back leave no room for the 1×3, the
+        // columns do.
+        let mut middle = bin(1, 1, 1, 1, Some("Middle"));
+        middle.pinned = true;
+        let mut long = bin(0, 0, 1, 3, Some("Long"));
+        long.bin.units = 12;
+        let p = vec![middle.clone(), long, bin(2, 0, 1, 3, Some("Long 2")), bin(1, 0, 1, 1, Some("Small"))];
+        let out = arrange(&p, 3, 3).expect("another order packs them");
+        assert_eq!(out.len(), 4);
+        assert!(out.contains(&middle));
+        validate_cover(3, 3, &out, Cover::Partial).unwrap();
+    }
+
+    #[test]
+    fn a_bin_put_onto_others_wins_its_spot() {
+        // Back row: A (2×1) and a filling bin; front row: B (1×1) and a filling 2×1.
+        let mut p =
+            vec![bin(0, 1, 2, 1, Some("A")), bin(2, 1, 1, 1, None), bin(0, 0, 1, 1, Some("B")), bin(1, 0, 2, 1, None)];
+        // B goes onto A's left cell: A moves to the nearest free spot, the filling bin there gives way.
+        let to = Placement { x: 0, y: 1, ..p[2].clone() };
+        put(&mut p, 2, to, 3, 2).unwrap();
+        let b = p.iter().find(|q| q.content.as_deref() == Some("B")).unwrap();
+        assert_eq!((b.x, b.y, b.pinned), (0, 1, true), "where it was put, and staying there");
+        let a = p.iter().find(|q| q.content.as_deref() == Some("A")).unwrap();
+        assert_ne!((a.x, a.y), (0, 1));
+        assert_eq!(contents(&p).len(), 2, "nothing vanished");
+        validate_cover(3, 2, &p, Cover::Partial).unwrap();
+        // Out of the grid, or no room for what is under it: nothing changes.
+        let before = p.clone();
+        let to = Placement { x: 2, ..p[0].clone() };
+        assert!(put(&mut p, 0, to, 3, 2).is_err());
+        assert_eq!(p, before);
+        // No room right next to it: the others are laid out afresh around it.
+        let mut q = vec![bin(0, 0, 2, 1, Some("Wide")), bin(0, 1, 1, 1, Some("C")), bin(1, 1, 1, 1, Some("D"))];
+        let to = Placement { x: 0, y: 0, ..q[1].clone() };
+        put(&mut q, 1, to, 2, 2).unwrap();
+        assert_eq!(contents(&q).len(), 3);
+        assert!(q.iter().any(|p| p.content.as_deref() == Some("C") && (p.x, p.y) == (0, 0)));
+        validate_cover(2, 2, &q, Cover::Exact).unwrap();
+        // No room at all: nothing changes.
+        let row = vec![bin(0, 0, 2, 1, Some("Wide")), bin(2, 0, 1, 1, Some("C"))];
+        let mut q = row.clone();
+        let to = Placement { x: 1, ..q[1].clone() };
+        assert_eq!(put(&mut q, 1, to, 3, 1), Err("Wide".into()));
+        assert_eq!(q, row);
+    }
+
+    #[test]
+    fn a_moved_filling_bin_joins_a_content_of_its_kind() {
+        let mut p = vec![bin(0, 0, 2, 1, Some("2×1 bin")), bin(0, 1, 2, 1, None), bin(2, 0, 1, 1, None)];
+        give_content(&mut p, 1, "2×1 bin");
+        assert_eq!(contents(&p)[0].count, 2);
+        p[2].bin.units = 3;
+        give_content(&mut p, 2, "2×1 bin");
+        assert_eq!(p[2].content.as_deref(), Some("2×1 bin 2"), "another kind, another content");
+    }
+
+    /// A tiny random walk of a user: moves, resizes, more and fewer copies and arranging, on
+    /// drawers of every size; no copy ever vanishes and nothing overlaps.
+    #[test]
+    fn moving_and_arranging_at_random_loses_nothing() {
+        let mut seed = 0x2545_f491_u64;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n.max(1))) as u32
+        };
+        let h = crate::solver::Heights { back: 12, front: 6, max: 12 };
+        let (mut moved, mut refused, mut arranged) = (0, 0, 0);
+        for round in 0..300 {
+            let (nx, ny) = (2 + rnd(6), 2 + rnd(6));
+            let mixes = crate::suggest::suggest([nx, ny], 2 + rnd(6), 4);
+            let Some(mix) = mixes.first() else { continue };
+            let Some(mut p) = crate::suggest::place([nx, ny], mix, h) else { continue };
+            for q in &mut p {
+                q.content = Some(format!("{}×{}", q.cells()[0], q.cells()[1]));
+            }
+            let count = |p: &[Placement]| {
+                let mut c: Vec<(String, u32)> = contents(p).into_iter().map(|c| (c.name, c.count)).collect();
+                c.sort();
+                c
+            };
+            for step in 0..20 {
+                let before = count(&p);
+                let pinned: Vec<Placement> = p.iter().filter(|q| q.pinned).cloned().collect();
+                let i = rnd(p.len() as u32) as usize;
+                match rnd(3) {
+                    0 | 1 => {
+                        let to = Placement { x: rnd(nx), y: rnd(ny), ..p[i].clone() };
+                        let at = (to.x, to.y);
+                        if put(&mut p, i, to, nx, ny).is_ok() {
+                            assert_eq!((p[i].x, p[i].y, p[i].pinned), (at.0, at.1, true), "round {round} step {step}");
+                            moved += 1;
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                    _ => {
+                        if let Some(out) = arrange(&p, nx, ny) {
+                            for q in &pinned {
+                                assert!(out.contains(q), "round {round} step {step}: moved by hand, kept");
+                            }
+                            p = out;
+                            arranged += 1;
+                        }
+                    }
+                }
+                assert_eq!(count(&p), before, "round {round} step {step}: no copy vanished");
+                validate_cover(nx, ny, &p, Cover::Partial).unwrap_or_else(|e| panic!("round {round} step {step}: {e}"));
+            }
+        }
+        assert!(moved > 500 && refused > 50 && arranged > 500, "the walk did walk: {moved} {refused} {arranged}");
     }
 
     #[test]

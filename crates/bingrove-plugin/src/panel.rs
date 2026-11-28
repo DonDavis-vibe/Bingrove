@@ -1396,6 +1396,16 @@ impl DrawerPanel {
                         },
                     });
                 }
+                // Per copy, not per content: this one bin stays where it is when arranging.
+                rows.push(FormRow {
+                    label: String::new(),
+                    node: Node::Checkbox {
+                        id: "content_pinned".into(),
+                        label: tr("Bleibt, wo es ist (beim Anordnen)", "Stays where it is (when arranging)").into(),
+                        checked: chosen.is_some_and(|i| all[i].pinned),
+                        enabled: true,
+                    },
+                });
                 nodes.push(Node::Form { id: "content".into(), rows, submit: None });
                 if count > 1 {
                     nodes
@@ -1476,8 +1486,8 @@ impl DrawerPanel {
         ]));
         nodes.push(Node::Label {
             text: tr(
-                "Eine Zeile oder ein Fach im Plan anklicken, um es einzustellen. Ein verschobenes Fach bleibt, wo du es hinlegst.",
-                "Click a row or a bin in the plan to set it up. A bin you move stays where you put it.",
+                "Eine Zeile oder ein Fach im Plan anklicken, um es einzustellen. Ein verschobenes Fach bleibt, wo du es hinlegst (📌).",
+                "Click a row or a bin in the plan to set it up. A bin you move stays where you put it (📌).",
             )
             .into(),
             style: TextStyle::Small,
@@ -1980,6 +1990,10 @@ impl DrawerPanel {
                 if pl.bin.open_front {
                     badges.push(tr("offen", "open").into());
                 }
+                // Stays where it was put when arranging.
+                if pl.pinned {
+                    badges.push("📌".into());
+                }
                 GridItem {
                     id: item_id(pl),
                     // The grid editor's y runs down the screen; the drawer's front is at the bottom.
@@ -2079,18 +2093,6 @@ impl DrawerPanel {
         }
     }
 
-    /// Edits one placement by index (as the grid editor names items) and re-plans.
-    fn edit(&self, index: usize, f: impl FnOnce(&mut Placement)) {
-        self.adopt_plan();
-        {
-            let mut s = self.state.borrow_mut();
-            if let Some(p) = s.project.placements.get_mut(index) {
-                f(p);
-            }
-        }
-        self.changed();
-    }
-
     fn select(&self, ids: Vec<String>) {
         let mut s = self.state.borrow_mut();
         s.selected_items = ids;
@@ -2099,16 +2101,21 @@ impl DrawerPanel {
 
     /// Applies `f` to every selected placement and every other copy of their contents: the
     /// copies of a content share their settings.
-    fn edit_selected(&self, mut f: impl FnMut(&mut Placement)) {
+    fn edit_selected(&self, f: impl FnMut(&mut Placement)) {
         let ids = self.state.borrow().selected_items.clone();
         let chosen: Vec<usize> = ids.iter().filter_map(|id| self.index_of(id)).collect();
+        self.edit_copies(&chosen, f);
+    }
+
+    /// Applies `f` to placements `chosen` and every other copy of their contents.
+    fn edit_copies(&self, chosen: &[usize], mut f: impl FnMut(&mut Placement)) {
         if chosen.is_empty() {
             return;
         }
         self.adopt_plan();
         {
             let mut s = self.state.borrow_mut();
-            for i in contents::copies_of(&s.project.placements, &chosen) {
+            for i in contents::copies_of(&s.project.placements, chosen) {
                 if let Some(p) = s.project.placements.get_mut(i) {
                     f(p);
                 }
@@ -2250,25 +2257,85 @@ impl DrawerPanel {
     }
 
     /// Lays the contents out afresh: the copies moved by hand stay, the rest is packed from the
-    /// back, the planner fills what stays empty.
+    /// back, the planner fills what stays empty. Nothing is dropped: when the copies cannot all
+    /// be packed around the ones put by hand, the plan stays as it is.
     fn arrange(&self) -> Vec<Effect> {
         let Some([nx, ny]) = self.with_plan(|p| p.grid.cells) else { return Vec::new() };
         self.adopt_plan();
-        let unplaced = {
+        let (arranged, pinned, loose) = {
             let mut s = self.state.borrow_mut();
-            let (placements, unplaced) = contents::arrange(&s.project.placements, nx, ny);
-            s.project.placements = placements;
-            s.selected_items.clear();
-            unplaced
+            let all = &s.project.placements;
+            let pinned = all.iter().filter(|p| p.content.is_some() && p.pinned).count();
+            let loose = all.iter().filter(|p| p.content.is_some() && !p.pinned).count();
+            let arranged = contents::arrange(all, nx, ny);
+            if let Some(placements) = &arranged {
+                s.project.placements = placements.clone();
+                s.selected_items.clear();
+            }
+            (arranged.is_some(), pinned, loose)
         };
-        self.changed();
-        if unplaced.is_empty() {
-            Vec::new()
-        } else {
-            vec![Effect::Toast {
-                text: tf!("Kein Platz für {}: {}", "No room for {}: {}", unplaced.len(), unplaced.join(", ")),
+        if !arranged {
+            return vec![Effect::Toast {
+                text: tr(
+                    "Enger geht es um die festen Fächer nicht: der Plan bleibt, wie er ist.",
+                    "They do not pack tighter around the bins that stay put: the plan stays as it is.",
+                )
+                .into(),
                 level: Level::Warn,
-            }]
+            }];
+        }
+        self.changed();
+        let text = match (pinned, loose) {
+            (0, _) => return Vec::new(),
+            (_, 0) => tr(
+                "Alle Fächer bleiben, wo du sie hingelegt hast. Nimm bei einem „Bleibt, wo es ist“ weg, damit es mit angeordnet wird.",
+                "Every bin stays where you put it. Untick \"Stays where it is\" on a bin to have it arranged too.",
+            )
+            .into(),
+            (1, _) => tr(
+                "Neu angeordnet; das Fach, das du hingelegt hast, ist geblieben",
+                "Arranged again; the bin you placed stayed where it is",
+            )
+            .into(),
+            (n, _) => tf!(
+                "Neu angeordnet; die {n} Fächer, die du hingelegt hast, sind geblieben",
+                "Arranged again; the {n} bins you placed stayed where they are"
+            ),
+        };
+        vec![Effect::Toast { text, level: Level::Info }]
+    }
+
+    /// Puts placement `i` where `to` says, by hand: it stays there when arranging; a filling
+    /// bin becomes a content (one copy more of its kind, if there is one). What stands there
+    /// makes way; when that finds no room, nothing changes and a note says so.
+    fn put(&self, i: usize, mut to: Placement) -> Vec<Effect> {
+        let Some([nx, ny]) = self.with_plan(|p| p.grid.cells) else { return Vec::new() };
+        let result = {
+            let mut s = self.state.borrow_mut();
+            let mut placements = s.project.placements.clone();
+            if to.content.is_none() {
+                contents::give_content(&mut placements, i, &content_name_of(&to));
+                to.content = placements[i].content.clone();
+            }
+            let id = item_id(&to);
+            contents::put(&mut placements, i, to, nx, ny).map(|()| {
+                s.project.placements = placements;
+                id
+            })
+        };
+        match result {
+            Ok(id) => {
+                self.changed();
+                self.select(vec![id]);
+                Vec::new()
+            }
+            Err(name) => vec![Effect::Toast {
+                text: tf!(
+                    "Dort nicht: für „{name}“ wäre dann kein Platz mehr",
+                    "Not there: \"{name}\" would find no room then"
+                ),
+                level: Level::Warn,
+            }],
         }
     }
 
@@ -3475,7 +3542,8 @@ impl DrawerPanel {
         let size = silhouette::size(&points);
         let clearance = 1.0;
         let mut toast = None;
-        self.edit(i, |p| {
+        // A copy has the settings of its content: the outline goes into all of them.
+        self.edit_copies(&[i], |p| {
             let [w, d] = p.cells().map(bingrove_core::spec::bin_outer);
             let inner = [
                 w - 2.0 * bingrove_core::spec::WALL - 2.0 * clearance,
@@ -3526,46 +3594,40 @@ impl DrawerPanel {
         match change {
             GridChange::Moved { item, x, y } => {
                 if let Some(i) = self.index_of(&item) {
-                    let mut moved = String::new();
-                    self.edit(i, |p| {
-                        let d = p.cells()[1];
-                        p.x = x.round().max(0.0) as u32;
-                        p.y = to_y(y, d as f32);
-                        // Put there by hand: arranging leaves it there.
-                        p.pinned = true;
-                        moved = item_id(p);
-                    });
-                    self.select(vec![moved]);
+                    self.adopt_plan();
+                    let to = {
+                        let s = self.state.borrow();
+                        let p = &s.project.placements[i];
+                        Placement { x: x.round().max(0.0) as u32, y: to_y(y, p.cells()[1] as f32), ..p.clone() }
+                    };
+                    return self.put(i, to);
                 }
             }
             GridChange::Resized { item, x, y, w, h } => {
                 if let Some(i) = self.index_of(&item) {
-                    let mut resized = String::new();
-                    // Another size is another kind of bin: a copy leaves its content.
-                    let others = self
-                        .with_plan(|p| {
-                            contents::copies_of(
-                                &p.placements.iter().map(|q| q.placement.clone()).collect::<Vec<_>>(),
-                                &[i],
-                            )
-                            .len()
-                        })
-                        .unwrap_or(1);
-                    if others > 1 {
-                        self.adopt_plan();
-                        let mut s = self.state.borrow_mut();
-                        contents::separate(&mut s.project.placements, i);
-                    }
-                    self.edit(i, |p| {
-                        p.pinned = true;
+                    self.adopt_plan();
+                    let to = {
+                        let s = self.state.borrow();
+                        let mut p = s.project.placements[i].clone();
                         if p.holder.is_none() {
                             p.bin.cells = [w.round().max(1.0) as u32, h.round().max(1.0) as u32];
                         }
                         p.x = x.round().max(0.0) as u32;
                         p.y = to_y(y, p.cells()[1] as f32);
-                        resized = item_id(p);
-                    });
-                    self.select(vec![resized]);
+                        p
+                    };
+                    // Another size is another kind of bin: a copy leaves its content.
+                    let content = {
+                        let s = self.state.borrow();
+                        let all = &s.project.placements;
+                        match &to.content {
+                            Some(name) if contents::copies_of(all, &[i]).len() > 1 => {
+                                Some(contents::unique_name(all, name))
+                            }
+                            other => other.clone(),
+                        }
+                    };
+                    return self.put(i, Placement { content, ..to });
                 }
             }
             GridChange::Created { x, y, w, h } => {
@@ -3687,7 +3749,8 @@ impl DrawerPanel {
             GridChange::Action { item, action } => {
                 if let Some(i) = self.index_of(&item) {
                     let max = self.with_plan(|p| p.heights.max).unwrap_or(u32::MAX);
-                    self.edit(i, |p| match action.as_str() {
+                    // Like the settings: a change reaches every copy of the content.
+                    self.edit_copies(&[i], |p| match action.as_str() {
                         "taller" => set_units(p, (p.bin.units + 1).min(max.max(1))),
                         "lower" => set_units(p, p.bin.units.saturating_sub(1).max(1)),
                         "div_x" => p.bin.dividers[0] += 1,
@@ -3965,6 +4028,24 @@ impl GuestPanel for DrawerPanel {
                 Vec::new()
             }
             Event::Click { id } if id == "arrange" => self.arrange(),
+            Event::Changed { id, value } if id == "content_pinned" => {
+                let on = value.as_bool().unwrap_or(false);
+                let ids = self.state.borrow().selected_items.clone();
+                let chosen: Vec<usize> = ids.iter().filter_map(|id| self.index_of(id)).collect();
+                if !chosen.is_empty() {
+                    self.adopt_plan();
+                    // Only a content stays put: a filling bin is laid anew each time.
+                    for i in chosen {
+                        if let Some(p) = self.state.borrow_mut().project.placements.get_mut(i)
+                            && p.content.is_some()
+                        {
+                            p.pinned = on;
+                        }
+                    }
+                    self.changed();
+                }
+                Vec::new()
+            }
             Event::Click { id } if id == "add_contents" => {
                 let units = self.with_plan(|p| p.heights.front).unwrap_or(6);
                 let wall = self.with_plan(|p| p.kind == Kind::Wall).unwrap_or(false);
@@ -4725,27 +4806,210 @@ mod tests {
         assert!(!content_rows(&panel).iter().any(|r| r.0 == name), "0 takes the content out");
     }
 
-    /// A bin moved by hand stays where it was put when the rest is arranged again.
-    #[test]
-    fn a_moved_bin_stays_when_arranging_again() {
+    /// The plan's placements as they are now.
+    fn placed(panel: &DrawerPanel) -> Vec<Placement> {
+        panel.with_plan(|p| p.placements.iter().map(|q| q.placement.clone()).collect()).unwrap_or_default()
+    }
+
+    /// The grid event moving `p` to drawer cell (`x`, `y`): the editor's y runs down the screen.
+    fn move_to(panel: &DrawerPanel, p: &Placement, x: u32, y: u32) -> String {
+        let ny = panel.with_plan(|p| p.grid.cells[1]).unwrap();
+        let change = GridChange::Moved { item: item_id(p), x: x as f32, y: ny as f32 - y as f32 - p.cells()[1] as f32 };
+        panel.event(serde_json::to_string(&Event::Grid { id: "grid".into(), change }).unwrap())
+    }
+
+    /// A covered drawer (as a new one is) started from a mix, in the Contents step.
+    fn mixed() -> DrawerPanel {
         let panel = open();
-        change(&panel, "cover", json!("partial"));
         change(&panel, "left_tabs", json!(2));
         click(&panel, "mix:0");
-        // Free a cell, then move a 1×1 or the smallest bin there by hand.
-        let (name, _, _) = content_rows(&panel).into_iter().next().unwrap();
-        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
-        let item = panel.state.borrow().selected_items[0].clone();
-        let ny = panel.with_plan(|p| p.grid.cells[1]).unwrap();
-        change(&panel, "content_count", json!(1));
-        let item = panel.state.borrow().selected_items.first().cloned().unwrap_or(item);
-        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Moved { item, x: 0.0, y: (ny - 1) as f32 } });
-        let pinned: Vec<Placement> =
-            panel.state.borrow().project.placements.iter().filter(|p| p.pinned).cloned().collect();
+        assert!(!content_rows(&panel).is_empty());
+        panel
+    }
+
+    /// A bin moved by hand stays where it was put when the rest is arranged again; the others
+    /// are packed from the back, and nothing vanishes.
+    #[test]
+    fn a_moved_bin_stays_when_arranging_again() {
+        let panel = mixed();
+        let rows = content_rows(&panel);
+        // The smallest bin to the front left corner, over whatever stands there.
+        let small = placed(&panel)
+            .into_iter()
+            .filter(|p| p.content.is_some())
+            .min_by_key(|p| p.cells()[0] * p.cells()[1])
+            .unwrap();
+        move_to(&panel, &small, 0, 0);
+        let moved = placed(&panel).into_iter().find(|p| p.pinned).expect("pinned");
+        assert_eq!((moved.x, moved.y), (0, 0), "where it was put");
+        assert_eq!(content_rows(&panel), rows, "the bins it landed on made way, none vanished");
         click(&panel, "arrange");
-        let after = panel.state.borrow().project.placements.clone();
-        for p in &pinned {
-            assert!(after.contains(p), "moved by hand, kept: {p:?}");
+        assert!(placed(&panel).contains(&moved), "moved by hand, kept");
+        assert_eq!(content_rows(&panel), rows, "arranging dropped nothing");
+        // It shows in the plan, and the box lets it go again.
+        let v = view(&panel);
+        let item = by_id(&v, "grid").unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == item_id(&moved))
+            .cloned()
+            .unwrap();
+        assert!(item["badges"].as_array().unwrap().iter().any(|b| b == "📌"));
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Selected { items: vec![item_id(&moved)] } });
+        assert_eq!(by_id(&view(&panel), "content_pinned").unwrap()["checked"], true);
+        change(&panel, "content_pinned", json!(false));
+        assert!(!placed(&panel).iter().any(|p| p.pinned));
+        click(&panel, "arrange");
+        assert_eq!(content_rows(&panel), rows);
+    }
+
+    /// Dropped onto another bin: the one dropped wins its spot, the other moves next to it.
+    #[test]
+    fn a_bin_dropped_onto_another_pushes_it_aside() {
+        let panel = mixed();
+        let rows = content_rows(&panel);
+        let all = placed(&panel);
+        let contents: Vec<&Placement> = all.iter().filter(|p| p.content.is_some()).collect();
+        let (a, b) = (contents[0].clone(), contents[contents.len() - 1].clone());
+        let out = move_to(&panel, &b, a.x, a.y);
+        let after = placed(&panel);
+        if after.iter().any(|p| p.pinned) {
+            let b2 = after.iter().find(|p| p.pinned).unwrap();
+            assert_eq!((b2.x, b2.y), (a.x, a.y));
+        } else {
+            assert!(out.contains("no room"), "refused with a note: {out}");
+        }
+        assert_eq!(content_rows(&panel), rows);
+    }
+
+    /// A plain filling bin moved by hand becomes a copy of its kind and stays.
+    #[test]
+    fn a_moved_filling_bin_becomes_a_content() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(2));
+        let filler = placed(&panel).into_iter().find(|p| p.content.is_none()).expect("a new drawer has filling bins");
+        let ny = panel.with_plan(|p| p.grid.cells[1]).unwrap();
+        move_to(&panel, &filler, 0, ny - filler.cells()[1]);
+        let moved = placed(&panel).into_iter().find(|p| p.pinned).unwrap();
+        assert!(moved.content.is_some(), "a content now: {moved:?}");
+        click(&panel, "arrange");
+        assert!(placed(&panel).contains(&moved), "arranging keeps it");
+    }
+
+    /// Every bin stays put: arranging says so instead of doing nothing silently.
+    #[test]
+    fn arranging_when_everything_stays_put_says_so() {
+        let panel = mixed();
+        let ids: Vec<String> = placed(&panel).iter().filter(|p| p.content.is_some()).map(item_id).collect();
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Selected { items: ids } });
+        change(&panel, "content_pinned", json!(true));
+        let out = panel.event(serde_json::to_string(&Event::Click { id: "arrange".into() }).unwrap());
+        assert!(out.contains("Stays where it is"), "{out}");
+    }
+
+    /// A right-click change reaches every copy, like the settings do.
+    #[test]
+    fn a_menu_change_reaches_every_copy() {
+        let panel = mixed();
+        let (name, _, count) = content_rows(&panel).into_iter().find(|r| r.2 > 1).expect("a content with copies");
+        let one = placed(&panel).into_iter().find(|p| p.content.as_deref() == Some(name.as_str())).unwrap();
+        let change = GridChange::Action { item: item_id(&one), action: "div_x".into() };
+        send(&panel, Event::Grid { id: "grid".into(), change });
+        let copies: Vec<Placement> =
+            placed(&panel).into_iter().filter(|p| p.content.as_deref() == Some(name.as_str())).collect();
+        assert_eq!(copies.len() as u32, count);
+        assert!(copies.iter().all(|p| p.bin.dividers[0] == 2), "{copies:?}");
+    }
+
+    /// A user going wild in the plan: moves anywhere (onto bins too), resizes, arrow keys,
+    /// pins, counts and arranging, on drawers of a few sizes. The plan stays valid, nothing
+    /// vanishes, and what was put by hand stays.
+    #[test]
+    fn going_wild_in_the_plan_loses_nothing() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n.max(1))) as u32
+        };
+        for (w, d, cover) in
+            [(250.0, 305.0, "exact"), (420.0, 336.0, "exact"), (168.0, 210.0, "partial"), (500.0, 400.0, "exact")]
+        {
+            let panel = open();
+            change(&panel, "width", json!(w));
+            change(&panel, "depth", json!(d));
+            change(&panel, "cover", json!(cover));
+            change(&panel, "left_tabs", json!(2));
+            click(&panel, "mix:0");
+            let [nx, ny] = panel.with_plan(|p| p.grid.cells).unwrap();
+            for step in 0..80 {
+                let all = placed(&panel);
+                assert!(!all.is_empty(), "{w}×{d} step {step}");
+                let rows = content_rows(&panel);
+                let p = all[rnd(all.len() as u32) as usize].clone();
+                let what = rnd(6);
+                match what {
+                    0 | 1 => {
+                        let (x, y) = (rnd(nx), rnd(ny));
+                        let out = move_to(&panel, &p, x, y);
+                        let fits = x + p.cells()[0] <= nx && y + p.cells()[1] <= ny;
+                        if !out.contains("Not there") && fits {
+                            let m =
+                                placed(&panel).into_iter().find(|q| (q.x, q.y) == (x, y)).expect("where it was put");
+                            assert!(m.pinned && m.cells() == p.cells(), "{w}×{d} step {step}: {m:?}");
+                        }
+                    }
+                    2 => {
+                        let change = GridChange::Resized {
+                            item: item_id(&p),
+                            x: p.x as f32,
+                            y: ny as f32 - p.y as f32 - p.cells()[1] as f32,
+                            w: (1 + rnd(3)) as f32,
+                            h: (1 + rnd(3)) as f32,
+                        };
+                        send(&panel, Event::Grid { id: "grid".into(), change });
+                    }
+                    3 => {
+                        let pinned: Vec<Placement> =
+                            all.iter().filter(|q| q.pinned && q.content.is_some()).cloned().collect();
+                        click(&panel, "arrange");
+                        let after = placed(&panel);
+                        for q in &pinned {
+                            assert!(after.contains(q), "{w}×{d} step {step}: kept {q:?}");
+                        }
+                    }
+                    4 => {
+                        send(
+                            &panel,
+                            Event::Grid {
+                                id: "grid".into(),
+                                change: GridChange::Selected { items: vec![item_id(&p)] },
+                            },
+                        );
+                        change(&panel, "content_pinned", json!(rnd(2) == 0));
+                    }
+                    _ => {
+                        if let Some((name, _, count)) = rows.first().cloned() {
+                            send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name) });
+                            change(&panel, "content_count", json!((count + rnd(3)).saturating_sub(1).max(1)));
+                        }
+                    }
+                }
+                // Counting changes the counts and a resize may part a copy from its content;
+                // everything else keeps every copy. A filling bin moved by hand is one more.
+                let (before, now) =
+                    (rows.iter().map(|r| r.2).sum::<u32>(), content_rows(&panel).iter().map(|r| r.2).sum::<u32>());
+                if matches!(what, 0 | 1 | 3 | 4) {
+                    let filler_moved = what <= 1 && p.content.is_none() && now == before + 1;
+                    assert!(now == before || filler_moved, "{w}×{d} step {step} ({what}): {before} copies, now {now}");
+                }
+                let all = placed(&panel);
+                let cover = if cover == "exact" { Cover::Exact } else { Cover::Partial };
+                bingrove_core::layout::validate_cover(nx, ny, &all, cover)
+                    .unwrap_or_else(|e| panic!("{w}×{d} step {step}: {e}"));
+            }
         }
     }
 
