@@ -56,7 +56,7 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
       destination, print lists, calibration pieces, and all plan warnings in one place.
 - [ ] Build, install, desk round.
 
-## Phase 3: contents (Bingrove core + panel + AI tools) (built, on the desk)
+## Phase 3: contents (Bingrove core + panel + AI tools) ✔
 
 - [ ] Model: a project holds **contents**: a name, a bin or holder spec, and a count. Each
       placement points at its content and may be pinned (placed by hand). This grows from
@@ -98,5 +98,7 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
   (fields fill, checkboxes one per line, tables fill).
 - Phase 1 (tidy rules in Bingrove): agreed on the desk on 2026-11-28, 11 of 11.
 - Phase 2 (four steps): agreed on the desk on 2026-11-28, 6 of 6.
+- Phase 3 (contents): agreed on the desk on 2026-11-28, 10 of 10 after one fix (moving by
+  hand and "Arrange again" lost bins; now a dragged bin wins its spot and nothing is dropped).
 
 (filled in after each phase)
