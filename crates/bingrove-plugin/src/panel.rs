@@ -54,12 +54,22 @@ pub(crate) struct PanelState {
     /// not fit yet, with the reason.
     pub bins_wanted: u32,
     pub mix_edit: Option<(Mix, String)>,
-    /// The left column's tab: 0 Projekt, 1 Belegung, 2 Ausgabe.
+    /// The step the left column shows: [`STEP_SPACE`] … [`STEP_PRINT`].
     pub tab: usize,
     /// The library folder the user chose for the files, as Meshgrove's token and its label
     /// ("Werkstatt/Boxen"); none: `Gridfinity/<name>` in the import library.
     pub target: Option<(String, String)>,
+    /// The files go into one ZIP saved anywhere, not into the library.
+    pub zip: bool,
+    /// The furthest step the user has been to; the steps up to it keep their tick.
+    pub reached: usize,
 }
+
+/// The four steps of the left column.
+const STEP_SPACE: usize = 0;
+const STEP_PLATE: usize = 1;
+const STEP_CONTENTS: usize = 2;
+const STEP_PRINT: usize = 3;
 
 impl Default for PanelState {
     fn default() -> Self {
@@ -80,6 +90,8 @@ impl Default for PanelState {
             mix_edit: None,
             tab: 0,
             target: None,
+            zip: false,
+            reached: 0,
         }
     }
 }
@@ -383,6 +395,54 @@ fn refresh_holder(p: &mut Placement) {
     if let Some(h) = &p.holder {
         p.bin.cells = h.cells();
         p.bin.units = h.units();
+    }
+}
+
+/// The plan in one line: the grid, its margins or cells, the plate pieces, how much is used.
+fn summary(p: &Plan) -> String {
+    let g = &p.grid;
+    let zone = |side: Side| match g.zone(side) {
+        Zone::Edge => tf!("{:.1} mm Randzone", "{:.1} mm edge zone", g.margin(side)),
+        Zone::Solid => tf!("{:.1} mm fest", "{:.1} mm solid", g.margin(side)),
+    };
+    if p.kind == Kind::Wall {
+        tf!(
+            "Wand {} × {} Zellen ({:.0} × {:.0} mm) · {} Plattenteile · {} · {:.0} % belegt",
+            "Wall {} × {} cells ({:.0} × {:.0} mm) · {} plate pieces · {} · {:.0} % used",
+            g.cells[0],
+            g.cells[1],
+            g.plate[0],
+            g.plate[1],
+            p.pieces.len(),
+            if p.plate.hooks { tr("Haken", "hooks") } else { tr("nur Magnete", "magnets only") },
+            p.usable_area()
+        )
+    } else if p.kind == Kind::Surface {
+        tf!(
+            "Fläche {} × {} Zellen ({:.0} × {:.0} mm) · {} Plattenteile · {:.0} % belegt",
+            "Surface {} × {} cells ({:.0} × {:.0} mm) · {} plate pieces · {:.0} % used",
+            g.cells[0],
+            g.cells[1],
+            g.plate[0],
+            g.plate[1],
+            p.pieces.len(),
+            p.usable_area()
+        )
+    } else {
+        tf!(
+            "Raster {} × {} ({:.0} × {:.0} mm) · L/R {} / {} · V/H {} / {} · {} Plattenteile · {:.0} % nutzbar",
+            "Grid {} × {} ({:.0} × {:.0} mm) · L/R {} / {} · F/B {} / {} · {} plate pieces · {:.0} % usable",
+            g.cells[0],
+            g.cells[1],
+            g.cells[0] as f64 * GRID,
+            g.cells[1] as f64 * GRID,
+            zone(Side::Left),
+            zone(Side::Right),
+            zone(Side::Front),
+            zone(Side::Back),
+            p.pieces.len(),
+            p.usable_area()
+        )
     }
 }
 
@@ -851,7 +911,8 @@ impl DrawerPanel {
         Node::row(row)
     }
 
-    fn form(&self, s: &PanelState, plan: Option<&Plan>) -> Node {
+    /// The left column: the four steps, each with Back and Next at its end.
+    fn steps(&self, s: &PanelState, plan: Option<&Plan>) -> Node {
         let d = &s.project.drawer;
         let o = &s.project.options;
         let row = |label: &str, node: Node| FormRow { label: label.into(), node };
@@ -1043,6 +1104,11 @@ impl DrawerPanel {
             });
         }
 
+        if let Some(p) = plan {
+            nodes.push(Node::Label { text: summary(p), style: TextStyle::Small });
+        }
+        let space_nodes = std::mem::take(&mut nodes);
+
         // The plate, and what decides its pieces and holes: the printer and the magnets.
         let has_floor = wall || o.floor != PlateFloor::Open;
         let mut plate = Vec::new();
@@ -1198,36 +1264,179 @@ impl DrawerPanel {
         section(&mut nodes, if wall { tr("Wandplatte", "Wall plate") } else { tr("Platte", "Plate") });
         nodes.push(Node::Form { id: "plate".into(), rows: plate, submit: None });
 
-        let output = Node::Form {
-            id: "output".into(),
-            rows: vec![row(
+        let plate_nodes = nodes;
+        let current = s.tab.min(STEP_PRINT);
+        let valid = [plan.is_some(), plan.is_some(), plan.is_some_and(|p| !p.placements.is_empty()), true];
+        let names = [tr("Raum", "Space"), tr("Platte", "Plate"), tr("Inhalt", "Contents"), tr("Drucken", "Print")];
+        // A step the user has been through that has what it needs keeps its tick, also after
+        // going back; the current one shows its number.
+        let reached = s.reached.max(current);
+        let label = |i: usize| {
+            if i != current && i < reached && valid[i] {
+                format!("✔ {}", names[i])
+            } else {
+                format!("{} {}", i + 1, names[i])
+            }
+        };
+        let with_nav = |i: usize, mut children: Vec<Node>| {
+            let mut nav = Vec::new();
+            if i > STEP_SPACE {
+                nav.push(Node::button("step_back", format!("← {}", names[i - 1])));
+            }
+            if i < STEP_PRINT {
+                nav.push(Node::Button {
+                    id: "step_next".into(),
+                    label: tf!("Weiter: {} →", "Next: {} →", names[i + 1]),
+                    primary: false,
+                    enabled: true,
+                });
+            }
+            children.push(Node::Separator);
+            children.push(Node::row(nav));
+            Tab { label: label(i), children }
+        };
+        Node::Tabs {
+            id: "left_tabs".into(),
+            selected: current,
+            tabs: vec![
+                with_nav(STEP_SPACE, space_nodes),
+                with_nav(STEP_PLATE, plate_nodes),
+                with_nav(STEP_CONTENTS, self.contents_step(s, plan)),
+                with_nav(STEP_PRINT, self.print_step(s, plan)),
+            ],
+        }
+    }
+
+    /// Step 3: the bin clicked in the plan, set up here; with none, how to fill the plan.
+    fn contents_step(&self, s: &PanelState, plan: Option<&Plan>) -> Vec<Node> {
+        let Some(p) = plan else { return Vec::new() };
+        if let Some(form) = self.selected_form(s, p) {
+            return vec![Node::button("sel_clear", tr("← Alle Fächer", "← All compartments")), form];
+        }
+        let mut nodes = vec![Node::Label { text: tr("Füllen", "Fill").into(), style: TextStyle::Strong }];
+        nodes.extend(self.compartments(s, plan));
+        nodes.push(Node::Button {
+            id: "auto".into(),
+            label: tr("Automatisch belegen", "Lay out automatically").into(),
+            primary: false,
+            enabled: !s.busy,
+        });
+        nodes.push(Node::Label {
+            text: tr(
+                "Ein Fach im Plan anklicken, um es hier einzustellen; ziehen zum Verschieben, Rechtsklick für mehr.",
+                "Click a compartment in the plan to set it up here; drag to move it, right-click for more.",
+            )
+            .into(),
+            style: TextStyle::Small,
+        });
+        nodes
+    }
+
+    /// Step 4: what comes out, where it goes, the plan's warnings, calibration, and the one
+    /// button that makes the files.
+    fn print_step(&self, s: &PanelState, plan: Option<&Plan>) -> Vec<Node> {
+        let Some(p) = plan else { return Vec::new() };
+        let row = |label: &str, node: Node| FormRow { label: label.into(), node };
+        let hint = |text: String| FormRow { label: String::new(), node: Node::Label { text, style: TextStyle::Small } };
+        let plates: u32 = p.parts.iter().filter(|b| matches!(b.part, PartSpec::Plate { .. })).map(|b| b.quantity).sum();
+        let mut nodes = Vec::new();
+        section(&mut nodes, tr("Was entsteht", "What you get"));
+        nodes.push(Node::Label {
+            text: tf!(
+                "{} Teile zu drucken: {} Bins und Halter, {} Plattenteile",
+                "{} pieces to print: {} bins and holders, {} plate pieces",
+                p.part_count(),
+                p.part_count().saturating_sub(plates),
+                plates
+            ),
+            style: TextStyle::Body,
+        });
+        nodes.push(Node::Label {
+            text: tr(
+                "dazu ein 3MF je Druckbett und die Projektdatei zum Wieder-Öffnen",
+                "plus a 3MF per print bed and the project file to open it again",
+            )
+            .into(),
+            style: TextStyle::Small,
+        });
+        section(&mut nodes, tr("Wohin", "Where it goes"));
+        let mut rows = vec![row(
+            tr("Speichern in", "Save to"),
+            radio(
+                "save_to",
+                &[("library", tr("Bibliothek", "Library")), ("zip", tr("ZIP-Datei", "ZIP file"))],
+                if s.zip { "zip" } else { "library" },
+            ),
+        )];
+        if s.zip {
+            rows.push(hint(
+                tr(
+                    "eine ZIP mit allen Dateien und einer Druckliste, gespeichert, wo du willst",
+                    "one ZIP with every file and a print list, saved wherever you like",
+                )
+                .into(),
+            ));
+        } else {
+            rows.push(row(
                 tr("Drucklisten", "Print lists"),
-                select(
-                    "lists",
-                    &[
+                Node::Select {
+                    id: "lists".into(),
+                    options: [
                         ("both", tr("Teile und Druckbetten", "Parts and print beds")),
                         ("parts", tr("nur Teile (STL × Anzahl)", "Parts only (STL × quantity)")),
                         ("beds", tr("nur Druckbetten (3MF)", "Print beds only (3MF)")),
-                    ],
-                    match s.lists {
+                    ]
+                    .iter()
+                    .map(|(v, l)| Choice { value: (*v).into(), label: (*l).into() })
+                    .collect(),
+                    selected: match s.lists {
                         ListMode::Both => "both",
                         ListMode::Parts => "parts",
                         ListMode::Beds => "beds",
-                    },
-                ),
-            )],
-            submit: None,
-        };
-        let tab = |label: &str, children: Vec<Node>| Tab { label: label.into(), children };
-        Node::Tabs {
-            id: "left_tabs".into(),
-            selected: s.tab.min(2),
-            tabs: vec![
-                tab(tr("Projekt", "Project"), nodes),
-                tab(tr("Belegung", "Layout"), self.compartments(s, plan)),
-                tab(tr("Ausgabe", "Output"), vec![output]),
-            ],
+                    }
+                    .into(),
+                    enabled: true,
+                },
+            ));
         }
+        nodes.push(Node::Form { id: "print".into(), rows, submit: None });
+        if !s.zip {
+            nodes.push(self.target_row(s, p));
+        }
+        if !p.warnings.is_empty() {
+            section(&mut nodes, tr("Vor dem Drucken", "Before you print"));
+            let language = crate::host_info().language;
+            for w in &p.warnings {
+                nodes.push(Node::Notice { level: Level::Warn, text: w.text(&language) });
+            }
+        }
+        section(&mut nodes, tr("Neuer Drucker oder neues Filament?", "New printer or filament?"));
+        nodes.push(Node::Label {
+            text: tr(
+                "Die Kalibrierteile zeigen, welches Magnetloch und welches Spiel zu deinem Drucker passen.",
+                "The calibration pieces show which magnet hole and which clearance suit your printer.",
+            )
+            .into(),
+            style: TextStyle::Small,
+        });
+        nodes.push(Node::Button {
+            id: "calibrate".into(),
+            label: tr("Kalibrierteile machen", "Make calibration pieces").into(),
+            primary: false,
+            enabled: !s.busy,
+        });
+        nodes.push(Node::Separator);
+        nodes.push(Node::Button {
+            id: if s.zip { "generate_zip" } else { "generate" }.into(),
+            label: if s.zip {
+                tr("Als ZIP speichern …", "Save as ZIP …").into()
+            } else {
+                tf!("{} Teile erzeugen → Bibliothek", "Generate {} pieces → library", p.part_count())
+            },
+            primary: true,
+            enabled: !s.busy,
+        });
+        nodes
     }
 
     /// The "Fächer" group: how many bins the user wants, mixes of sizes that make that many, and
@@ -1313,7 +1522,8 @@ impl DrawerPanel {
         nodes
     }
 
-    fn grid(&self, s: &PanelState, p: &Plan) -> Node {
+    /// The plan; `plate` shows the plate's pieces over faded bins (the plate step).
+    fn grid(&self, s: &PanelState, p: &Plan, plate: bool) -> Node {
         let g = &p.grid;
         let [nx, ny] = g.cells;
         let m = |side: Side| g.margin(side) as f32 / GRID as f32;
@@ -1327,13 +1537,29 @@ impl DrawerPanel {
             color: Some(if g.zone(side) == Zone::Edge { "#2ea67e55".into() } else { "#56566355".into() }),
             accepts_items: g.zone(side) == Zone::Edge,
         };
-        let zones = vec![
+        let mut zones = vec![
             zone(Side::Left, -m(Side::Left), 0.0, m(Side::Left), ny as f32),
             zone(Side::Right, nx as f32, 0.0, m(Side::Right), ny as f32),
             // The editor's y runs down the screen: the front zone sits below the grid.
             zone(Side::Front, 0.0, ny as f32, nx as f32, m(Side::Front)),
             zone(Side::Back, 0.0, -m(Side::Back), nx as f32, m(Side::Back)),
         ];
+        if plate {
+            // Each piece of the plate as the printer gets it, lettered as in the parts list.
+            for (k, piece) in p.pieces.iter().enumerate() {
+                let letter = char::from(b'A' + (k % 26) as u8);
+                zones.push(GridZone {
+                    id: format!("piece_{k}"),
+                    x: piece.first[0] as f32,
+                    y: (ny - piece.first[1] - piece.cells[1]) as f32,
+                    w: piece.cells[0] as f32,
+                    h: piece.cells[1] as f32,
+                    label: Some(letter.to_string()),
+                    color: Some(if k % 2 == 0 { "#25d9f030".into() } else { "#c94bff30".into() }),
+                    accepts_items: false,
+                });
+            }
+        }
         let wall_actions = vec![
             Action { id: "taller".into(), label: tr("Weiter heraus (+1 Einheit)", "Further out (+1 unit)").into() },
             Action { id: "lower".into(), label: tr("Flacher (−1 Einheit)", "Flatter (−1 unit)").into() },
@@ -1439,12 +1665,17 @@ impl DrawerPanel {
                     y: (ny - pl.y - d) as f32,
                     w: w as f32,
                     h: d as f32,
-                    color: Some(colour(pl.bin.units, p.heights.max.min(24), pl.holder.is_some())),
+                    // Faded while the plate is set up: the pieces under them count then.
+                    color: Some(if plate {
+                        "#5a5a7040".into()
+                    } else {
+                        colour(pl.bin.units, p.heights.max.min(24), pl.holder.is_some())
+                    }),
                     label: Some(pl.label.clone().unwrap_or_else(|| match &pl.holder {
                         Some(h) => holder_label(h),
                         None => format!("{w}×{d}"),
                     })),
-                    badges,
+                    badges: if plate { Vec::new() } else { badges },
                     actions: actions.clone(),
                     locked: false,
                 }
@@ -2097,19 +2328,22 @@ impl DrawerPanel {
                 let (dia, height) = h.item.size();
                 rows.push(row(tr("Loch Ø", "Hole Ø"), Node::mm("sel_hole_d", dia, 1.0, 80.0)));
                 rows.push(row(tr("Form", "Shape"), shape_select("sel_hole_shape", h.shape)));
-                rows.push(row(tr("Höhe des Dings", "Height of the thing"), Node::mm("sel_hole_h", height, 5.0, 300.0)));
+                rows.push(row(tr("Teilhöhe", "Item height"), Node::mm("sel_hole_h", height, 5.0, 300.0)));
                 rows.push(row(
                     tr("Tiefe (0 = aus der Höhe)", "Depth (0 = from the height)"),
                     Node::mm("sel_hole_depth", h.depth.unwrap_or(0.0), 0.0, 200.0),
                 ));
-                rows.push(row(tr("Spiel je Loch", "Clearance per hole"), Node::mm("sel_clear", h.clearance, 0.0, 5.0)));
+                rows.push(row(
+                    tr("Spiel (je Loch)", "Clearance (per hole)"),
+                    Node::mm("sel_clear", h.clearance, 0.0, 5.0),
+                ));
                 rows.push(row(
                     tr("Teilung (0 = eng)", "Pitch (0 = tight)"),
                     Node::mm("sel_hole_pitch", h.pitch.unwrap_or(0.0), 0.0, 200.0),
                 ));
                 let [nx, ny] = h.count.unwrap_or([0, 0]);
                 rows.push(row(
-                    tr("Anzahl quer × längs (0 = so viele wie passen)", "Count across × deep (0 = as many as fit)"),
+                    tr("Anzahl (quer × längs; 0 = so viele wie passen)", "Count (across × deep; 0 = as many as fit)"),
                     Node::row(vec![int("sel_hole_nx", nx, 0, 40), int("sel_hole_ny", ny, 0, 40)]),
                 ));
                 rows.push(row(tr("Fase", "Chamfer"), Node::mm("sel_hole_chamfer", h.chamfer, 0.0, 3.0)));
@@ -2175,7 +2409,7 @@ impl DrawerPanel {
                     rows.push(row(tr("Form", "Shape"), shape_select("sel_row_shape", r.shape)));
                 }
                 rows.push(row(
-                    tr("Spiel je Loch", "Clearance per hole"),
+                    tr("Spiel (je Loch)", "Clearance (per hole)"),
                     Node::mm("sel_row_clear", r.clearance, 0.0, 5.0),
                 ));
                 if r.pegs.is_none() {
@@ -2353,7 +2587,7 @@ impl DrawerPanel {
                 rows.push(row(tr("Spiel", "Clearance"), Node::mm("sel_ring_clear", rg.clearance, 0.0, 5.0)));
                 let [nx, ny] = rg.count.unwrap_or([0, 0]);
                 rows.push(row(
-                    tr("Anzahl quer × längs (0 = so viele wie passen)", "Count across × deep (0 = as many as fit)"),
+                    tr("Anzahl (quer × längs; 0 = so viele wie passen)", "Count (across × deep; 0 = as many as fit)"),
                     Node::row(vec![int("sel_ring_nx", nx, 0, 20), int("sel_ring_ny", ny, 0, 20)]),
                 ));
                 rows.push(row(
@@ -2459,15 +2693,15 @@ impl DrawerPanel {
                         rows.push(row(tr("Form", "Shape"), shape_select("sel_wh_shape", x.shape)));
                         rows.push(row(tr("Tiefe", "Depth"), Node::mm("sel_wh_depth", x.depth, 3.0, 120.0)));
                         rows.push(row(
-                            tr("Anzahl quer × Reihen", "Count across × rows"),
+                            tr("Anzahl (quer × Reihen)", "Count (across × rows)"),
                             Node::row(vec![int("sel_wh_nx", x.count[0], 1, 40), int("sel_wh_ny", x.count[1], 1, 10)]),
                         ));
                         rows.push(row(
-                            tr("Neigung oben von der Wand weg (°)", "Top leaning away from the wall (°)"),
+                            tr("Neigung (oben von der Wand weg)", "Lean (top away from the wall)"),
                             degrees("sel_wh_tilt", x.tilt, 0.0, 30.0),
                         ));
                         rows.push(row(
-                            tr("Spiel je Loch", "Clearance per hole"),
+                            tr("Spiel (je Loch)", "Clearance (per hole)"),
                             Node::mm("sel_wh_clear", x.clearance, 0.0, 5.0),
                         ));
                         rows.push(row(
@@ -2505,7 +2739,7 @@ impl DrawerPanel {
                             Node::mm("sel_wc_depth", depth, 3.0, 80.0),
                         ));
                         rows.push(row(
-                            tr("Neigung oben zur Wand (°)", "Top leaning towards the wall (°)"),
+                            tr("Neigung (oben zur Wand)", "Lean (top towards the wall)"),
                             degrees("sel_wc_angle", x.angle, 0.0, 30.0),
                         ));
                         rows.push(row(tr("Spiel", "Clearance"), Node::mm("sel_wc_clear", x.clearance, 0.0, 5.0)));
@@ -2548,7 +2782,7 @@ impl DrawerPanel {
                             },
                         ));
                         rows.push(row(
-                            tr("Länge aus der Wand", "Length out of the wall"),
+                            tr("Länge (aus der Wand)", "Length (out of the wall)"),
                             Node::mm("sel_wv_len", x.length, 10.0, 150.0),
                         ));
                         rows.push(row(tr("Spiel", "Clearance"), Node::mm("sel_wv_clear", x.clearance, 0.0, 5.0)));
@@ -2590,7 +2824,7 @@ impl DrawerPanel {
                         rows.push(row(tr("Ausladung", "Reach"), Node::mm("sel_wk_reach", x.reach, 15.0, 150.0)));
                         rows.push(row(tr("Spitze hoch", "Tip up"), Node::mm("sel_wk_tip", x.tip, 0.0, 60.0)));
                         rows.push(row(
-                            tr("Arm breit × dick", "Arm width × thickness"),
+                            tr("Arm (breit × dick)", "Arm (width × thickness)"),
                             Node::row(vec![
                                 Node::mm("sel_wk_arm_w", x.arm_w, 5.0, 200.0),
                                 Node::mm("sel_wk_thick", x.thick, 3.0, 30.0),
@@ -2894,7 +3128,15 @@ impl DrawerPanel {
                     }
                 }
             }
-            GridChange::Selected { items } => self.select(items),
+            GridChange::Selected { items } => {
+                // A bin is set up in the Contents step: picking one goes there.
+                if !items.is_empty() {
+                    let mut s = self.state.borrow_mut();
+                    s.tab = STEP_CONTENTS;
+                    s.reached = s.reached.max(STEP_CONTENTS);
+                }
+                self.select(items)
+            }
             GridChange::Action { item, action } if action == "silhouette" => {
                 if let Some(i) = self.index_of(&item) {
                     return self.silhouette(i);
@@ -2947,100 +3189,34 @@ impl GuestPanel for DrawerPanel {
             Some(Ok(p)) => Some(p),
             _ => None,
         };
-        let mut left = vec![Node::heading("Bingrove"), self.form(&s, current)];
+        let mut left = vec![Node::heading("Bingrove"), self.steps(&s, current)];
         let mut middle = Vec::new();
         let mut right = Vec::new();
         match &*plan {
             Some(Ok(p)) => {
-                let g = &p.grid;
-                let zone = |side: Side| match g.zone(side) {
-                    Zone::Edge => tf!("{:.1} mm Randzone", "{:.1} mm edge zone", g.margin(side)),
-                    Zone::Solid => tf!("{:.1} mm fest", "{:.1} mm solid", g.margin(side)),
-                };
-                let text = if p.kind == Kind::Wall {
-                    tf!(
-                        "Wand {} × {} Zellen ({:.0} × {:.0} mm) · {} Plattenteile · {} · {:.0} % belegt",
-                        "Wall {} × {} cells ({:.0} × {:.0} mm) · {} plate pieces · {} · {:.0} % used",
-                        g.cells[0],
-                        g.cells[1],
-                        g.plate[0],
-                        g.plate[1],
-                        p.pieces.len(),
-                        if p.plate.hooks { tr("Haken", "hooks") } else { tr("nur Magnete", "magnets only") },
-                        p.usable_area()
-                    )
-                } else if p.kind == Kind::Surface {
-                    tf!(
-                        "Fläche {} × {} Zellen ({:.0} × {:.0} mm) · {} Plattenteile · {:.0} % belegt",
-                        "Surface {} × {} cells ({:.0} × {:.0} mm) · {} plate pieces · {:.0} % used",
-                        g.cells[0],
-                        g.cells[1],
-                        g.plate[0],
-                        g.plate[1],
-                        p.pieces.len(),
-                        p.usable_area()
-                    )
-                } else {
-                    tf!(
-                        "Raster {} × {} ({:.0} × {:.0} mm) · L/R {} / {} · V/H {} / {} · {} Plattenteile · {:.0} % nutzbar",
-                        "Grid {} × {} ({:.0} × {:.0} mm) · L/R {} / {} · F/B {} / {} · {} plate pieces · {:.0} % usable",
-                        g.cells[0],
-                        g.cells[1],
-                        g.cells[0] as f64 * GRID,
-                        g.cells[1] as f64 * GRID,
-                        zone(Side::Left),
-                        zone(Side::Right),
-                        zone(Side::Front),
-                        zone(Side::Back),
-                        p.pieces.len(),
-                        p.usable_area()
-                    )
-                };
-                left.push(Node::Label { text, style: TextStyle::Small });
-                let language = crate::host_info().language;
-                for w in &p.warnings {
-                    left.push(Node::Notice { level: Level::Warn, text: w.text(&language) });
-                }
-                left.push(self.target_row(&s, p));
-                left.push(Node::row(vec![
-                    Node::Button {
-                        id: "auto".into(),
-                        label: tr("Automatisch belegen", "Lay out automatically").into(),
-                        primary: false,
-                        enabled: !s.busy,
-                    },
-                    Node::Button {
-                        id: "generate".into(),
-                        label: tr("Generieren + Druckliste", "Generate + print list").into(),
-                        primary: true,
-                        enabled: !s.busy,
-                    },
-                    Node::Button {
-                        id: "generate_zip".into(),
-                        label: tr("Als ZIP speichern …", "Save as ZIP …").into(),
-                        primary: false,
-                        enabled: !s.busy,
-                    },
-                    Node::Button {
-                        id: "calibrate".into(),
-                        label: tr("Kalibrierteile", "Calibration pieces").into(),
-                        primary: false,
-                        enabled: !s.busy,
-                    },
-                ]));
-                middle.push(self.grid(&s, p));
-                match self.selected_form(&s, p) {
-                    Some(form) => middle.push(form),
-                    None => middle.push(Node::Label {
-                        text: tr(
-                            "Ein Fach anklicken, um es hier einzustellen; Rechtsklick für das Menü.",
-                            "Click a compartment to set it up here; right-click for the menu.",
+                let plate_step = s.tab == STEP_PLATE;
+                middle.push(self.grid(&s, p, plate_step));
+                middle.push(Node::Label {
+                    text: if plate_step {
+                        tr(
+                            "Die Plattenteile, wie sie fürs Druckbett geschnitten werden.",
+                            "The plate pieces, as they are cut for the print bed.",
                         )
-                        .into(),
-                        style: TextStyle::Small,
-                    }),
-                }
-                let key = s.selected_part.map_or("drawer".to_string(), |i| format!("part:{i}"));
+                    } else {
+                        tr(
+                            "Ein Fach anklicken, um es einzustellen; Rechtsklick für das Menü.",
+                            "Click a compartment to set it up; right-click for the menu.",
+                        )
+                    }
+                    .into(),
+                    style: TextStyle::Small,
+                });
+                // The plate step shows the plate alone, the others the whole drawer.
+                let key = match s.selected_part {
+                    Some(i) => format!("part:{i}"),
+                    None if plate_step => "plate".to_string(),
+                    None => "drawer".to_string(),
+                };
                 // Round the whole plan the space it is meant for; a single part lies on the bed.
                 let frame = match s.selected_part {
                     Some(_) => None,
@@ -3162,7 +3338,9 @@ impl GuestPanel for DrawerPanel {
                 Vec::new()
             }
             Event::Changed { id, value } if id == "left_tabs" => {
-                self.state.borrow_mut().tab = value.as_u64().unwrap_or(0) as usize;
+                let mut s = self.state.borrow_mut();
+                s.tab = (value.as_u64().unwrap_or(0) as usize).min(STEP_PRINT);
+                s.reached = s.reached.max(s.tab);
                 Vec::new()
             }
             Event::Changed { id, value } if id.starts_with("sel_") => self.selected_changed(&id[4..], value),
@@ -3194,6 +3372,20 @@ impl GuestPanel for DrawerPanel {
                     p.bin.scoop = if sides.is_empty() { 0 } else { p.bin.scoop.max(60) };
                     p.bin.scoop_sides = sides;
                 });
+                Vec::new()
+            }
+            Event::Click { id } if id == "step_back" || id == "step_next" => {
+                let mut s = self.state.borrow_mut();
+                s.tab = if id == "step_next" { (s.tab + 1).min(STEP_PRINT) } else { s.tab.saturating_sub(1) };
+                s.reached = s.reached.max(s.tab);
+                Vec::new()
+            }
+            Event::Click { id } if id == "sel_clear" => {
+                self.select(Vec::new());
+                Vec::new()
+            }
+            Event::Changed { id, value } if id == "save_to" => {
+                self.state.borrow_mut().zip = value.as_str() == Some("zip");
                 Vec::new()
             }
             Event::Click { id } if id == "sel_row_add" => self.row_count(true),
@@ -3394,6 +3586,7 @@ impl GuestPanel for DrawerPanel {
                 }
                 crate::preview::read(&preview, Some(i))
             }
+            None if key == "plate" => crate::preview::read_plate(&preview),
             None => crate::preview::read(&preview, None),
         }
         .map(Into::into)
@@ -3613,6 +3806,41 @@ mod tests {
         assert!(values.iter().all(|v| v.starts_with("wall_")), "{values:?}");
     }
 
+    /// Every holder's settings, drawer and wall: short labels, the rest in hints.
+    #[test]
+    fn every_holder_has_short_labels() {
+        let mut long = Vec::new();
+        for kind in ["drawer", "wall"] {
+            let panel = open();
+            change(&panel, "kind", json!(kind));
+            change(&panel, "cover", json!("partial"));
+            send(
+                &panel,
+                Event::Grid { id: "grid".into(), change: GridChange::Created { x: 0.0, y: 0.0, w: 2.0, h: 2.0 } },
+            );
+            select_first_bin(&panel);
+            change(&panel, "sel_is", json!("holder"));
+            let v = view(&panel);
+            let values: Vec<String> = by_id(&v, "sel_holder").unwrap()["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o["value"].as_str().unwrap().to_owned())
+                .collect();
+            for holder in values {
+                change(&panel, "sel_holder", json!(holder));
+                for label in labels(&view(&panel)) {
+                    if label.chars().count() > 16 || label.contains('(') {
+                        long.push(format!("{kind}/{holder}: {label}"));
+                    }
+                }
+            }
+        }
+        long.sort();
+        long.dedup();
+        assert!(long.is_empty(), "{long:#?}");
+    }
+
     /// A drawer's holder on a wall (the kind switched after it was set) stays in the list,
     /// marked, instead of showing as a bare id.
     #[test]
@@ -3671,6 +3899,109 @@ mod tests {
         change(&panel, "sel_is", json!("holder"));
         change(&panel, "sel_holder", json!("row"));
         assert_eq!(by_id(&view(&panel), "sel_row_tilt").map(|n| n["unit"].clone()), Some(json!("degrees")));
+    }
+
+    /// The four steps: Next and Back walk them, every step is there to click, and a step
+    /// behind the current one that has what it needs is ticked.
+    #[test]
+    fn next_and_back_walk_the_four_steps() {
+        let panel = open();
+        let tabs = |panel: &DrawerPanel| {
+            let v = view(panel);
+            let t = by_id(&v, "left_tabs").unwrap().clone();
+            let labels: Vec<String> =
+                t["tabs"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().into()).collect();
+            (t["selected"].as_u64().unwrap(), labels)
+        };
+        assert_eq!(tabs(&panel), (0, vec!["1 Space".into(), "2 Plate".into(), "3 Contents".into(), "4 Print".into()]));
+        for (step, ticked) in [(1, 1), (2, 2), (3, 3), (3, 3)] {
+            click(&panel, "step_next");
+            let (selected, labels) = tabs(&panel);
+            assert_eq!(selected, step);
+            assert_eq!(labels.iter().filter(|l| l.starts_with('✔')).count(), ticked, "{labels:?}");
+        }
+        click(&panel, "step_back");
+        click(&panel, "step_back");
+        let (selected, labels) = tabs(&panel);
+        assert_eq!(selected, 1);
+        // Going back keeps the ticks of the steps that were done; the current one has its number.
+        assert_eq!(labels, vec!["✔ Space", "2 Plate", "✔ Contents", "4 Print"], "{labels:?}");
+        change(&panel, "left_tabs", json!(3));
+        assert_eq!(tabs(&panel).0, 3);
+        // Every step but the first has Back, every one but the last Next.
+        let v = view(&panel);
+        let tab = &by_id(&v, "left_tabs").unwrap()["tabs"];
+        for (i, t) in tab.as_array().unwrap().iter().enumerate() {
+            let ids: Vec<&str> = nodes(t).into_iter().filter_map(|n| n["id"].as_str()).collect();
+            assert_eq!(ids.contains(&"step_back"), i > 0, "step {i}: {ids:?}");
+            assert_eq!(ids.contains(&"step_next"), i < 3, "step {i}: {ids:?}");
+        }
+    }
+
+    /// A bin picked in the plan is set up in step 3, from wherever the user was; "← All
+    /// compartments" goes back to filling.
+    #[test]
+    fn picking_a_bin_opens_the_contents_step() {
+        let panel = open();
+        select_first_bin(&panel);
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "left_tabs").unwrap()["selected"], 2);
+        assert!(by_id(&v, "sel_is").is_some() && by_id(&v, "sel_clear").is_some());
+        click(&panel, "sel_clear");
+        let v = view(&panel);
+        assert!(by_id(&v, "sel_is").is_none() && by_id(&v, "auto").is_some(), "back to filling");
+    }
+
+    /// Print: library or ZIP, and one button for it; the warnings show there.
+    #[test]
+    fn print_has_one_button_for_library_or_zip() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(3));
+        let v = view(&panel);
+        assert!(by_id(&v, "generate").is_some() && by_id(&v, "generate_zip").is_none());
+        assert!(by_id(&v, "lists").is_some() && by_id(&v, "calibrate").is_some());
+        // The default drawer has narrow margins: its warning is on the Print step.
+        let notices = nodes(&v).into_iter().filter(|n| n["type"] == "notice").count();
+        assert!(notices > 0, "the plan's warnings");
+        change(&panel, "save_to", json!("zip"));
+        let v = view(&panel);
+        assert!(by_id(&v, "generate_zip").is_some() && by_id(&v, "generate").is_none());
+        assert!(by_id(&v, "lists").is_none() && by_id(&v, "pick_target").is_none(), "no library choices for a ZIP");
+    }
+
+    /// The plate step shows the plate's pieces over faded, locked bins, and the plate alone in 3D.
+    #[test]
+    fn the_plate_step_shows_the_pieces() {
+        let panel = open();
+        click(&panel, "step_next");
+        let v = view(&panel);
+        let grid = by_id(&v, "grid").unwrap();
+        let pieces = grid["zones"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|z| z["id"].as_str().unwrap().starts_with("piece_"))
+            .count();
+        let plan_pieces = panel.with_plan(|p| p.pieces.len()).unwrap();
+        assert_eq!(pieces, plan_pieces);
+        // Faded: one grey for all, no badges.
+        let items = grid["items"].as_array().unwrap();
+        assert!(
+            items
+                .iter()
+                .all(|i| i["color"] == items[0]["color"] && i["badges"].as_array().is_none_or(|b| b.is_empty()))
+        );
+        assert_eq!(by_id(&v, "preview").unwrap()["key"], "plate");
+        click(&panel, "step_next");
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "preview").unwrap()["key"], "drawer");
+        assert!(
+            by_id(&v, "grid").unwrap()["zones"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|z| !z["id"].as_str().unwrap().starts_with("piece_"))
+        );
     }
 
     /// In English a new project is named in English.

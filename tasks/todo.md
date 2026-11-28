@@ -5,7 +5,7 @@ Agreed on the Review Desk on 2026-11-27 (rounds `bingrove-concepts` and `bingrov
 and "click a bin, its settings appear". All eight tidy-up rules apply. Mockups:
 `.review/bingrove-mix/mockups/m*.html`.
 
-## Phase 0: Meshgrove draws forms tidily (Meshgrove PR, host only)
+## Phase 0: Meshgrove draws forms tidily ✔ (Meshgrove PR, host only)
 
 No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
 
@@ -24,7 +24,7 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
 - [ ] Branch from `main` (not from the open PRs), test with Texgrove and Bingrove as they are,
       before/after pictures on the desk, then a PR.
 
-## Phase 1: tidy-up rules on today's panel (Bingrove, quick win)
+## Phase 1: tidy-up rules on today's panel ✔ (Bingrove, quick win)
 
 - [ ] The Project tab becomes one form with section headings (no more two forms). Short labels,
       with explanations as a hint row under the field.
@@ -86,6 +86,16 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
 - Branches: Meshgrove on Rec0iL/MeshGrove (fork), Bingrove on a fork Rec0iL/Bingrove, PRs to
   DonDavis-vibe. Nothing is pushed without the user's OK.
 
+## Notes for the PRs
+
+- The parts' file names stay German (randbin_…, wandplatte_…, halter_…, deckel_…, …_schrift.stl),
+  also in English: the user left renaming them to the maintainer (DonDavis-vibe) to decide.
+  Folders, bed and assembly files, lists, notes and the ZIP's print list follow the language.
+
 ## Review
+
+- Phase 0 (Meshgrove forms): agreed on the desk on 2026-11-28 after one round of fixes
+  (fields fill, checkboxes one per line, tables fill).
+- Phase 1 (tidy rules in Bingrove): agreed on the desk on 2026-11-28, 11 of 11.
 
 (filled in after each phase)
