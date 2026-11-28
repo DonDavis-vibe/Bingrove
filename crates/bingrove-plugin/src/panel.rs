@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 
 use bingrove_core::catalog::{cradle_cells, holes_grid, rings_grid, row_cells, sets, vslot_cells};
+use bingrove_core::contents;
 use bingrove_core::grid::Zone;
 use bingrove_core::model::{
     Align, BinSpec, Cover, CradleSlot, Cutout, DrawerProject, Drive, EdgeMode, HolderSpec, HoleShape, Kind, Placement,
@@ -26,6 +27,7 @@ use meshgrove_plugin_api::ui::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::gallery;
 use crate::lang::{self, tf, tr};
 use crate::{ListMode, default_project};
 use bingrove_core::catalog::catalog;
@@ -63,6 +65,24 @@ pub(crate) struct PanelState {
     pub zip: bool,
     /// The furthest step the user has been to; the steps up to it keep their tick.
     pub reached: usize,
+    /// Contents being added from the gallery; none: the contents list shows.
+    pub adding: Option<Adding>,
+}
+
+/// The gallery's state while contents are added.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Adding {
+    /// "bins" or "holders" (a wall: its parts).
+    pub tab: String,
+    pub search: String,
+    /// The picked tile, and in it the picked kind (a catalogue id, "set:<id>" or a bin's tile).
+    pub tile: Option<String>,
+    pub choice: String,
+    /// A plain bin's footprint and height.
+    pub cells: [u32; 2],
+    pub units: u32,
+    pub count: u32,
 }
 
 /// The four steps of the left column.
@@ -92,6 +112,7 @@ impl Default for PanelState {
             target: None,
             zip: false,
             reached: 0,
+            adding: None,
         }
     }
 }
@@ -148,7 +169,7 @@ fn holder_label(h: &HolderSpec) -> String {
 }
 
 /// Makes placement `p` the catalogue holder `id` on its cells, or a plain bin for any other id.
-fn set_holder(p: &mut Placement, id: &str) {
+pub(crate) fn set_holder(p: &mut Placement, id: &str) {
     // V-slots and rings have no catalogue entry of their own: they start from a set (pliers,
     // bottles), whose sizes stay editable.
     let from_set = match id {
@@ -380,7 +401,7 @@ fn set_units(p: &mut Placement, units: u32) {
 
 /// After a holder changed: a row's footprint follows its holes, tape its rolls, and the bin takes
 /// the holder's cells and height.
-fn refresh_holder(p: &mut Placement) {
+pub(crate) fn refresh_holder(p: &mut Placement) {
     match &mut p.holder {
         Some(HolderSpec::Row(r)) => r.cells = row_cells(r),
         Some(HolderSpec::Cradles(c)) => c.cells = cradle_cells(c),
@@ -663,13 +684,38 @@ fn item_id(p: &Placement) -> String {
 }
 
 /// Colour of a bin by its height: low bins light, tall bins deep green; holders amber.
-fn colour(units: u32, max: u32, holder: bool) -> String {
-    if holder {
-        return "#f9b25c".into();
+/// How many bins the mixes are for: as many as the user asked for, as there are, or for an
+/// empty plan about one per four cells.
+fn wanted(s: &PanelState, p: &Plan) -> u32 {
+    match (s.bins_wanted, bins_of(p).count()) {
+        (0, 0) => (p.grid.cells[0] * p.grid.cells[1] / 4).max(1),
+        (0, now) => now,
+        (asked, _) => asked,
     }
-    let t = if max <= 1 { 1.0 } else { (units.min(max) as f32 - 1.0) / (max as f32 - 1.0) };
-    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", mix(0x5c, 0x0f), mix(0xc7, 0x5a), mix(0x9a, 0x50))
+}
+
+/// What a bin is called as a content: its caption, its holder's name, or its size.
+fn content_name_of(p: &Placement) -> String {
+    if let Some(label) = p.label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+        return label.to_owned();
+    }
+    match &p.holder {
+        Some(h) => holder_label(h),
+        None => {
+            let [w, d] = p.cells();
+            tf!("{w}×{d}-Bin", "{w}×{d} bin")
+        }
+    }
+}
+
+/// The colour of a content in the plan, one of a few that tell neighbours apart; filling bins
+/// are a quiet grey.
+fn content_colour(index: Option<usize>) -> String {
+    const COLOURS: [&str; 8] = ["#7b61ff", "#25b8cc", "#5ec98f", "#f9b25c", "#d16bff", "#ff8a6b", "#9a8cff", "#ffcf7a"];
+    match index {
+        Some(i) => COLOURS[i % COLOURS.len()].into(),
+        None => "#4a4a5e".into(),
+    }
 }
 
 impl DrawerPanel {
@@ -696,6 +742,7 @@ impl DrawerPanel {
             let mut s = self.state.borrow_mut();
             s.project.placements = placements;
             s.project.items.clear();
+            contents::name_unnamed(&mut s.project.placements, content_name_of);
         }
     }
 
@@ -710,8 +757,7 @@ impl DrawerPanel {
 
     /// The mixes offered for the number of bins the user wants (or has).
     fn mixes(&self, s: &PanelState, p: &Plan) -> Vec<Mix> {
-        let count = if s.bins_wanted > 0 { s.bins_wanted } else { bins_of(p).count() };
-        suggest::suggest(p.grid.cells, count, 4)
+        suggest::suggest(p.grid.cells, wanted(s, p), 4)
     }
 
     /// Lays the drawer out with `mix`, replacing every placement; when the mix does not fit, it
@@ -720,7 +766,11 @@ impl DrawerPanel {
         let Some((cells, h)) = self.with_plan(|p| (p.grid.cells, p.heights)) else { return Vec::new() };
         let area = cells[0] * cells[1];
         match suggest::place(cells, &mix, h) {
-            Some(placements) => {
+            Some(mut placements) => {
+                // Each size of the mix is a content ("2×1 bin"), to rename and set up.
+                for p in &mut placements {
+                    p.content = Some(content_name_of(p));
+                }
                 let mut s = self.state.borrow_mut();
                 s.project.placements = placements;
                 s.project.items.clear();
@@ -1307,29 +1357,299 @@ impl DrawerPanel {
         }
     }
 
-    /// Step 3: the bin clicked in the plan, set up here; with none, how to fill the plan.
+    /// Step 3: the contents and how full they make the plan; the content of a bin clicked in
+    /// the plan, set up for all its copies; or the gallery to add contents from.
     fn contents_step(&self, s: &PanelState, plan: Option<&Plan>) -> Vec<Node> {
         let Some(p) = plan else { return Vec::new() };
-        if let Some(form) = self.selected_form(s, p) {
-            return vec![Node::button("sel_clear", tr("← Alle Fächer", "← All compartments")), form];
+        if let Some(adding) = &s.adding {
+            return self.gallery(s, p, adding);
         }
-        let mut nodes = vec![Node::Label { text: tr("Füllen", "Fill").into(), style: TextStyle::Strong }];
-        nodes.extend(self.compartments(s, plan));
-        nodes.push(Node::Button {
-            id: "auto".into(),
-            label: tr("Automatisch belegen", "Lay out automatically").into(),
-            primary: false,
-            enabled: !s.busy,
-        });
+        let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+        let kinds = contents::contents(&all);
+        if let Some(form) = self.selected_form(s, p) {
+            let mut nodes = vec![Node::button("sel_clear", tr("← Inhalt", "← Contents"))];
+            let chosen = s.selected_items.first().and_then(|id| all.iter().position(|pl| item_id(pl) == *id));
+            if let Some(content) = chosen.and_then(|i| all[i].content.clone()) {
+                let count = kinds.iter().find(|k| k.name == content).map_or(1, |k| k.count);
+                let mut rows = vec![
+                    FormRow { label: "Name".into(), node: Node::text_input("content_name", content.clone()) },
+                    FormRow {
+                        label: tr("Anzahl", "How many").into(),
+                        node: Node::NumberInput {
+                            id: "content_count".into(),
+                            value: f64::from(count),
+                            min: Some(0.0),
+                            max: Some(f64::from(p.grid.cells[0] * p.grid.cells[1])),
+                            step: Some(1.0),
+                            unit: Unit::None,
+                            decimals: Some(0),
+                            enabled: true,
+                        },
+                    },
+                ];
+                if count > 1 {
+                    rows.push(FormRow {
+                        label: String::new(),
+                        node: Node::Label {
+                            text: tf!("alle {count} ändern sich zusammen", "all {count} change together"),
+                            style: TextStyle::Small,
+                        },
+                    });
+                }
+                nodes.push(Node::Form { id: "content".into(), rows, submit: None });
+                if count > 1 {
+                    nodes
+                        .push(Node::button("separate", tr("Das gewählte abtrennen", "Make the selected one separate")));
+                }
+            }
+            nodes.push(form);
+            return nodes;
+        }
+        let mut nodes = Vec::new();
+        section(&mut nodes, tr("Inhalt", "Contents"));
+        let total = p.grid.cells[0] * p.grid.cells[1];
+        let used = contents::cells_used(&all);
+        if kinds.is_empty() {
+            nodes.push(Node::Label {
+                text: tr(
+                    "Noch nichts drin. Fang mit einer Mischung an oder füge Inhalt hinzu.",
+                    "Nothing in it yet. Start from a mix, or add contents.",
+                )
+                .into(),
+                style: TextStyle::Small,
+            });
+        } else {
+            nodes.push(Node::Progress {
+                fraction: Some(used as f32 / total.max(1) as f32),
+                text: Some(tf!("{used} von {total} Zellen belegt", "{used} of {total} cells used")),
+            });
+            nodes.push(Node::Table {
+                id: "contents".into(),
+                columns: vec![
+                    TableColumn { title: tr("Inhalt", "Content").into(), width: None, numeric: false },
+                    TableColumn { title: tr("Größe", "Size").into(), width: None, numeric: false },
+                    TableColumn { title: tr("Stk.", "Qty").into(), width: Some(40.0), numeric: true },
+                ],
+                rows: kinds
+                    .iter()
+                    .map(|k| TableRow {
+                        id: k.name.clone(),
+                        cells: vec![
+                            k.name.clone(),
+                            if k.holder {
+                                tf!("{}×{} · Halter", "{}×{} · holder", k.cells[0], k.cells[1])
+                            } else {
+                                format!("{}×{} · {}u", k.cells[0], k.cells[1], k.units)
+                            },
+                            k.count.to_string(),
+                        ],
+                    })
+                    .collect(),
+                selected: None,
+                max_height: Some(260.0),
+            });
+            let free = total.saturating_sub(used);
+            if free > 0 {
+                nodes.push(Node::Label {
+                    text: if p.cover == Cover::Exact {
+                        tf!("{free} Zellen füllen einfache Bins", "{free} cells are filled with plain bins")
+                    } else {
+                        tf!("{free} Zellen bleiben frei", "{free} cells stay free")
+                    },
+                    style: TextStyle::Small,
+                });
+            }
+        }
+        nodes.push(Node::row(vec![
+            Node::Button {
+                id: "add_contents".into(),
+                label: tr("+ Inhalt hinzufügen", "+ Add contents").into(),
+                primary: false,
+                enabled: true,
+            },
+            Node::Button {
+                id: "arrange".into(),
+                label: tr("Neu anordnen", "Arrange again").into(),
+                primary: false,
+                enabled: !kinds.is_empty(),
+            },
+        ]));
         nodes.push(Node::Label {
             text: tr(
-                "Ein Fach im Plan anklicken, um es hier einzustellen; ziehen zum Verschieben, Rechtsklick für mehr.",
-                "Click a compartment in the plan to set it up here; drag to move it, right-click for more.",
+                "Eine Zeile oder ein Fach im Plan anklicken, um es einzustellen. Ein verschobenes Fach bleibt, wo du es hinlegst.",
+                "Click a row or a bin in the plan to set it up. A bin you move stays where you put it.",
             )
             .into(),
             style: TextStyle::Small,
         });
+        // Today's filling by numbers, for a quick start or a fresh one.
+        let mix = self.compartments(s, plan);
+        if kinds.is_empty() {
+            section(&mut nodes, tr("Mit einer Mischung anfangen", "Start from a mix"));
+            nodes.extend(mix);
+        } else {
+            nodes.push(Node::Group {
+                title: Some(
+                    tr("Neu aus einer Mischung (ersetzt alles)", "Afresh from a mix (replaces everything)").into(),
+                ),
+                collapsible: true,
+                children: mix,
+            });
+        }
         nodes
+    }
+
+    /// The gallery: tiles to pick a kind of content from, then its size and how many, and the
+    /// button that adds them. The plan shows where they would go.
+    fn gallery(&self, s: &PanelState, p: &Plan, a: &Adding) -> Vec<Node> {
+        let wall = p.kind == Kind::Wall;
+        let row = |label: &str, node: Node| FormRow { label: label.into(), node };
+        let hint = |text: String| FormRow { label: String::new(), node: Node::Label { text, style: TextStyle::Small } };
+        let int = |id: &str, value: u32, min: u32, max: u32| Node::NumberInput {
+            id: id.into(),
+            value: f64::from(value),
+            min: Some(f64::from(min)),
+            max: Some(f64::from(max)),
+            step: Some(1.0),
+            unit: Unit::None,
+            decimals: Some(0),
+            enabled: true,
+        };
+        let mut nodes = vec![Node::button("gallery_close", tr("← Inhalt", "← Contents"))];
+        section(&mut nodes, tr("Inhalt hinzufügen", "Add contents"));
+        let mut top = vec![row(
+            tr("Suchen", "Search"),
+            Node::TextInput {
+                id: "gallery_search".into(),
+                value: a.search.clone(),
+                hint: Some(tr("Batterien, Nüsse, SD-Karten …", "batteries, sockets, SD cards …").into()),
+                multiline: false,
+                enabled: true,
+            },
+        )];
+        if !wall {
+            top.push(row(
+                tr("Zeigen", "Show"),
+                radio("gallery_tab", &[("bins", tr("Bins", "Bins")), ("holders", tr("Halter", "Holders"))], &a.tab),
+            ));
+        }
+        nodes.push(Node::Form { id: "gallery_top".into(), rows: top, submit: None });
+        let search = a.search.trim().to_lowercase();
+        let shown: Vec<&gallery::Tile> = gallery::TILES
+            .iter()
+            .filter(|t| if wall { t.tab == "wall" } else { t.tab != "wall" && (!search.is_empty() || t.tab == a.tab) })
+            .filter(|t| {
+                search.is_empty()
+                    || search
+                        .split_whitespace()
+                        .all(|w| t.words.contains(w) || gallery::caption(t.id).to_lowercase().contains(w))
+            })
+            .collect();
+        if shown.is_empty() {
+            nodes.push(Node::Label { text: tr("Nichts gefunden.", "Nothing found.").into(), style: TextStyle::Small });
+        }
+        nodes.push(Node::row(
+            shown
+                .iter()
+                .map(|t| Node::Image {
+                    data: gallery::picture(t.id),
+                    mime: "image/png".into(),
+                    width: Some(gallery::TILE_WIDTH),
+                    alt: Some(gallery::caption(t.id).into()),
+                    id: Some(format!("tile:{}", t.id)),
+                    selected: a.tile.as_deref() == Some(t.id),
+                })
+                .collect(),
+        ));
+        let Some(tile) = a.tile.as_deref().and_then(gallery::tile) else {
+            nodes
+                .push(Node::Label { text: tr("Eine Kachel wählen.", "Pick a tile.").into(), style: TextStyle::Small });
+            return nodes;
+        };
+        section(&mut nodes, gallery::caption(tile.id));
+        let mut rows = Vec::new();
+        let choices = gallery::choices(tile);
+        if choices.len() > 1 {
+            rows.push(row(
+                tr("Art", "Kind"),
+                Node::Select {
+                    id: "gallery_choice".into(),
+                    options: choices.iter().map(|(v, l)| Choice { value: v.clone(), label: l.clone() }).collect(),
+                    selected: a.choice.clone(),
+                    enabled: true,
+                },
+            ));
+        }
+        let [nx, ny] = p.grid.cells;
+        if gallery::is_bin(tile.id) {
+            rows.push(row(
+                tr("Größe", "Size"),
+                Node::row(vec![int("gallery_w", a.cells[0], 1, nx), times(), int("gallery_d", a.cells[1], 1, ny)]),
+            ));
+            rows.push(hint(tr("Zellen quer × tief", "cells across × deep").into()));
+            rows.push(row(
+                if wall { tr("Ausladung", "Reach") } else { tr("Höhe", "Height") },
+                Node::row(vec![
+                    int("gallery_units", a.units, 1, p.heights.max.max(1)),
+                    Node::Label {
+                        text: tf!("Einheiten · {:.0} mm", "units · {:.0} mm", f64::from(a.units) * UNIT),
+                        style: TextStyle::Small,
+                    },
+                ]),
+            ));
+        }
+        rows.push(row(tr("Anzahl", "How many"), int("gallery_count", a.count, 1, nx * ny)));
+        let template = self.gallery_template(p, a);
+        let cells = template.as_ref().map_or([1, 1], Placement::cells);
+        let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+        let room = contents::free_spot(&all, cells, nx, ny).is_some();
+        rows.push(hint(if room {
+            tf!(
+                "{}×{} Zellen; im Plan gestrichelt, wo es hinkommt",
+                "{}×{} cells; dashed in the plan where it goes",
+                cells[0],
+                cells[1]
+            )
+        } else {
+            tf!(
+                "Kein Platz für {}×{} Zellen: zuerst etwas entfernen oder kleiner machen",
+                "No room for {}×{} cells: take something out or make it smaller first",
+                cells[0],
+                cells[1]
+            )
+        }));
+        nodes.push(Node::Form { id: "gallery_form".into(), rows, submit: None });
+        nodes.push(Node::Button {
+            id: "gallery_add".into(),
+            label: tr("Zum Inhalt hinzufügen", "Add to contents").into(),
+            primary: false,
+            enabled: room && template.is_some(),
+        });
+        let _ = s;
+        nodes
+    }
+
+    /// The content the gallery would add, named after its kind.
+    fn gallery_template(&self, p: &Plan, a: &Adding) -> Option<Placement> {
+        let tile = gallery::tile(a.tile.as_deref()?)?;
+        let choices = gallery::choices(tile);
+        let label = if gallery::is_bin(tile.id) {
+            let probe = Placement::bin(0, 0, BinSpec { cells: a.cells, ..BinSpec::default() });
+            match tile.id {
+                "plain" | "tray" => content_name_of(&probe),
+                id => format!("{} {}×{}", gallery::caption(id), a.cells[0], a.cells[1]),
+            }
+        } else {
+            choices.iter().find(|(v, _)| *v == a.choice).or(choices.first()).map(|(_, l)| l.clone())?
+        };
+        let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+        let name = contents::unique_name(&all, &label);
+        let choice = if a.choice.is_empty() {
+            choices.first().map(|(v, _)| v.clone()).unwrap_or_default()
+        } else {
+            a.choice.clone()
+        };
+        Some(gallery::template(tile.id, &choice, a.cells, a.units, &name))
     }
 
     /// Step 4: what comes out, where it goes, the plan's warnings, calibration, and the one
@@ -1446,7 +1766,7 @@ impl DrawerPanel {
         let cells = p.grid.cells;
         let area = cells[0] * cells[1];
         let current = bins_of(p);
-        let shown = if s.bins_wanted > 0 { s.bins_wanted } else { current.count() };
+        let shown = wanted(s, p);
         let count = |id: String, value: u32, min: f64| Node::NumberInput {
             id,
             value: f64::from(value),
@@ -1639,6 +1959,8 @@ impl DrawerPanel {
                 Action { id: "cutouts_none".into(), label: tr("Ausschnitte entfernen", "Remove cutouts").into() },
             ]
         };
+        let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+        let kinds = contents::contents(&all);
         let items = p
             .placements
             .iter()
@@ -1665,11 +1987,12 @@ impl DrawerPanel {
                     y: (ny - pl.y - d) as f32,
                     w: w as f32,
                     h: d as f32,
-                    // Faded while the plate is set up: the pieces under them count then.
+                    // Faded while the plate is set up: the pieces under them count then. Else each
+                    // content has its colour, so its copies are seen together.
                     color: Some(if plate {
                         "#5a5a7040".into()
                     } else {
-                        colour(pl.bin.units, p.heights.max.min(24), pl.holder.is_some())
+                        content_colour(pl.content.as_ref().and_then(|c| kinds.iter().position(|k| k.name == *c)))
                     }),
                     label: Some(pl.label.clone().unwrap_or_else(|| match &pl.holder {
                         Some(h) => holder_label(h),
@@ -1681,6 +2004,26 @@ impl DrawerPanel {
                 }
             })
             .collect();
+        let mut items: Vec<GridItem> = items;
+        // Where the gallery's pick would go, dashed in the accent colour.
+        if let Some(a) = &s.adding
+            && let Some(t) = self.gallery_template(p, a)
+            && let Some((x, y)) = contents::free_spot(&all, t.cells(), nx, ny)
+        {
+            let [w, d] = t.cells();
+            items.push(GridItem {
+                id: "ghost".into(),
+                x: x as f32,
+                y: (ny - y - d) as f32,
+                w: w as f32,
+                h: d as f32,
+                color: Some("#c94bff55".into()),
+                label: t.content.clone(),
+                badges: vec![tf!("+{}", "+{}", a.count)],
+                actions: Vec::new(),
+                locked: false,
+            });
+        }
         Node::GridEditor(GridEditor {
             id: "grid".into(),
             cols: nx,
@@ -1689,7 +2032,15 @@ impl DrawerPanel {
             snap_div: 1,
             zones,
             items,
-            selected: s.selected_items.clone(),
+            // Every copy of the picked content is marked: they change together. While the
+            // gallery is open none is, so a click on any bin picks it (and leaves the gallery).
+            selected: if s.adding.is_some() {
+                Vec::new()
+            } else {
+                let chosen: Vec<usize> =
+                    s.selected_items.iter().filter_map(|id| all.iter().position(|pl| item_id(pl) == *id)).collect();
+                contents::copies_of(&all, &chosen).into_iter().map(|i| item_id(&all[i])).collect()
+            },
             height: None,
         })
     }
@@ -1746,13 +2097,178 @@ impl DrawerPanel {
         s.selected_part = None;
     }
 
-    /// Applies `f` to every selected placement.
+    /// Applies `f` to every selected placement and every other copy of their contents: the
+    /// copies of a content share their settings.
     fn edit_selected(&self, mut f: impl FnMut(&mut Placement)) {
         let ids = self.state.borrow().selected_items.clone();
-        for id in ids {
-            if let Some(i) = self.index_of(&id) {
-                self.edit(i, &mut f);
+        let chosen: Vec<usize> = ids.iter().filter_map(|id| self.index_of(id)).collect();
+        if chosen.is_empty() {
+            return;
+        }
+        self.adopt_plan();
+        {
+            let mut s = self.state.borrow_mut();
+            for i in contents::copies_of(&s.project.placements, &chosen) {
+                if let Some(p) = s.project.placements.get_mut(i) {
+                    f(p);
+                }
+                // A filling bin set up by hand is a content now: arranging would drop it else.
+                if s.project.placements.get(i).is_some_and(|p| p.content.is_none() && !contents::is_plain(p)) {
+                    let name = contents::unique_name(&s.project.placements, &content_name_of(&s.project.placements[i]));
+                    s.project.placements[i].content = Some(name);
+                }
             }
+        }
+        self.changed();
+    }
+
+    /// The picked content's new name, for all its copies (and their caption in the plan); a
+    /// name another content has gets a number.
+    fn rename_content(&self, name: &str) -> Vec<Effect> {
+        let name = name.trim();
+        let first = self.state.borrow().selected_items.first().cloned();
+        let Some(i) = first.and_then(|id| self.index_of(&id)) else { return Vec::new() };
+        self.adopt_plan();
+        {
+            let mut s = self.state.borrow_mut();
+            let Some(old) = s.project.placements[i].content.clone() else { return Vec::new() };
+            if name.is_empty() || name == old {
+                return Vec::new();
+            }
+            // Out of the way first, so the new name does not count as taken by itself.
+            for p in s.project.placements.iter_mut().filter(|p| p.content.as_deref() == Some(old.as_str())) {
+                p.content = Some(String::new());
+            }
+            let unique = contents::unique_name(&s.project.placements, name);
+            for p in s.project.placements.iter_mut().filter(|p| p.content.as_deref() == Some("")) {
+                p.content = Some(unique.clone());
+                p.label = Some(unique.clone());
+            }
+        }
+        self.changed();
+        Vec::new()
+    }
+
+    /// The picked content gets `n` copies: new ones where there is room, the last ones go.
+    fn set_count(&self, n: u32) -> Vec<Effect> {
+        let first = self.state.borrow().selected_items.first().cloned();
+        let Some(i) = first.as_ref().and_then(|id| self.index_of(id)) else { return Vec::new() };
+        let Some([nx, ny]) = self.with_plan(|p| p.grid.cells) else { return Vec::new() };
+        self.adopt_plan();
+        let mut missing = 0;
+        let keep_selected;
+        let content;
+        {
+            let mut s = self.state.borrow_mut();
+            let Some(name) = s.project.placements[i].content.clone() else { return Vec::new() };
+            content = name.clone();
+            let count = |s: &PanelState| {
+                s.project.placements.iter().filter(|p| p.content.as_deref() == Some(name.as_str())).count() as u32
+            };
+            while count(&s) < n {
+                if !contents::add_copy(&mut s.project.placements, &name, nx, ny) {
+                    missing = n - count(&s);
+                    break;
+                }
+            }
+            while count(&s) > n.max(1) {
+                contents::remove_copy(&mut s.project.placements, &name);
+            }
+            if n == 0 {
+                contents::remove_copy(&mut s.project.placements, &name);
+            }
+            keep_selected = n > 0;
+            if !keep_selected {
+                s.selected_items.clear();
+            }
+        }
+        self.changed();
+        if keep_selected {
+            // The picked copy may be the one that went: then the content's first one is picked.
+            let gone = first.as_ref().is_none_or(|id| self.index_of(id).is_none());
+            let first_copy = self
+                .with_plan(|p| {
+                    p.placements
+                        .iter()
+                        .find(|q| q.placement.content.as_deref() == Some(content.as_str()))
+                        .map(|q| item_id(&q.placement))
+                })
+                .flatten();
+            if gone && let Some(id) = first_copy {
+                self.select(vec![id]);
+            }
+        }
+        match missing {
+            0 => Vec::new(),
+            m => vec![Effect::Toast {
+                text: tf!(
+                    "Für {m} weitere ist kein Platz: zuerst etwas kleiner machen oder entfernen",
+                    "No room for {m} more: make something smaller or take something out first"
+                ),
+                level: Level::Warn,
+            }],
+        }
+    }
+
+    /// Adds the gallery's pick to the contents, as many as find room, and shows it.
+    fn gallery_add(&self) -> Vec<Effect> {
+        let picked = {
+            let s = self.state.borrow();
+            let a = s.adding.clone();
+            drop(s);
+            a.and_then(|a| self.with_plan(|p| (self.gallery_template(p, &a), p.grid.cells, a.count)))
+        };
+        let Some((Some(template), [nx, ny], count)) = picked else { return Vec::new() };
+        let name = template.content.clone().unwrap_or_default();
+        self.adopt_plan();
+        let added = contents::add_new(&mut self.state.borrow_mut().project.placements, template, count, nx, ny);
+        self.state.borrow_mut().adding = None;
+        self.changed();
+        // The new content is picked, ready to be set up.
+        let first = self
+            .with_plan(|p| {
+                p.placements
+                    .iter()
+                    .find(|q| q.placement.content.as_deref() == Some(name.as_str()))
+                    .map(|q| item_id(&q.placement))
+            })
+            .flatten();
+        if let Some(id) = first {
+            self.select(vec![id]);
+        }
+        if added < count {
+            vec![Effect::Toast {
+                text: tf!(
+                    "{added} von {count} hinzugefügt: für den Rest ist kein Platz",
+                    "{added} of {count} added: there is no room for the rest"
+                ),
+                level: Level::Warn,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Lays the contents out afresh: the copies moved by hand stay, the rest is packed from the
+    /// back, the planner fills what stays empty.
+    fn arrange(&self) -> Vec<Effect> {
+        let Some([nx, ny]) = self.with_plan(|p| p.grid.cells) else { return Vec::new() };
+        self.adopt_plan();
+        let unplaced = {
+            let mut s = self.state.borrow_mut();
+            let (placements, unplaced) = contents::arrange(&s.project.placements, nx, ny);
+            s.project.placements = placements;
+            s.selected_items.clear();
+            unplaced
+        };
+        self.changed();
+        if unplaced.is_empty() {
+            Vec::new()
+        } else {
+            vec![Effect::Toast {
+                text: tf!("Kein Platz für {}: {}", "No room for {}: {}", unplaced.len(), unplaced.join(", ")),
+                level: Level::Warn,
+            }]
         }
     }
 
@@ -2131,19 +2647,8 @@ impl DrawerPanel {
         let small = |text: String| Node::Label { text, style: TextStyle::Small };
         let row = |label: &str, node: Node| FormRow { label: label.into(), node };
         let plain = first.holder.is_none();
+        // Its name is the content's, above this form.
         let mut rows = Vec::new();
-        if chosen.len() == 1 {
-            rows.push(row(
-                tr("Beschriftung", "Caption"),
-                Node::TextInput {
-                    id: "sel_label".into(),
-                    value: first.label.clone().unwrap_or_default(),
-                    hint: Some(tr("Name im Plan", "Name in the plan").into()),
-                    multiline: false,
-                    enabled: true,
-                },
-            ));
-        }
         // A bin or a holder: below this, only the one's settings.
         rows.push(row(
             tr("Das ist", "This is a"),
@@ -2930,10 +3435,12 @@ impl DrawerPanel {
                 ]),
             ));
         }
-        Some(Node::Group {
-            title: Some(title),
-            collapsible: false,
-            children: vec![Node::Form { id: "selected".into(), rows: tidy(rows), submit: None }],
+        // No frame: its fields line up with the content's name and count above it.
+        Some(Node::Column {
+            children: vec![
+                Node::Label { text: title, style: TextStyle::Small },
+                Node::Form { id: "selected".into(), rows: tidy(rows), submit: None },
+            ],
         })
     }
 
@@ -3024,6 +3531,8 @@ impl DrawerPanel {
                         let d = p.cells()[1];
                         p.x = x.round().max(0.0) as u32;
                         p.y = to_y(y, d as f32);
+                        // Put there by hand: arranging leaves it there.
+                        p.pinned = true;
                         moved = item_id(p);
                     });
                     self.select(vec![moved]);
@@ -3032,7 +3541,23 @@ impl DrawerPanel {
             GridChange::Resized { item, x, y, w, h } => {
                 if let Some(i) = self.index_of(&item) {
                     let mut resized = String::new();
+                    // Another size is another kind of bin: a copy leaves its content.
+                    let others = self
+                        .with_plan(|p| {
+                            contents::copies_of(
+                                &p.placements.iter().map(|q| q.placement.clone()).collect::<Vec<_>>(),
+                                &[i],
+                            )
+                            .len()
+                        })
+                        .unwrap_or(1);
+                    if others > 1 {
+                        self.adopt_plan();
+                        let mut s = self.state.borrow_mut();
+                        contents::separate(&mut s.project.placements, i);
+                    }
                     self.edit(i, |p| {
+                        p.pinned = true;
                         if p.holder.is_none() {
                             p.bin.cells = [w.round().max(1.0) as u32, h.round().max(1.0) as u32];
                         }
@@ -3047,11 +3572,15 @@ impl DrawerPanel {
                 self.adopt_plan();
                 let units = self.with_plan(|p| p.heights.front).unwrap_or(6);
                 let cells = [w.round().max(1.0) as u32, h.round().max(1.0) as u32];
-                let created = Placement::bin(
+                let mut created = Placement::bin(
                     x.round().max(0.0) as u32,
                     to_y(y, cells[1] as f32),
                     BinSpec { cells, units, ..BinSpec::default() },
                 );
+                // Drawn by hand: a content of its own, staying where it was drawn.
+                created.content =
+                    Some(contents::unique_name(&self.state.borrow().project.placements, &content_name_of(&created)));
+                created.pinned = true;
                 let id = item_id(&created);
                 self.state.borrow_mut().project.placements.insert(0, created);
                 self.changed();
@@ -3086,7 +3615,11 @@ impl DrawerPanel {
                         let y0 = chosen.iter().map(|p| p.y).min().unwrap();
                         let x1 = chosen.iter().map(|p| p.x + p.cells()[0]).max().unwrap();
                         let y1 = chosen.iter().map(|p| p.y + p.cells()[1]).max().unwrap();
-                        Placement::bin(x0, y0, BinSpec { cells: [x1 - x0, y1 - y0], ..chosen[0].bin.clone() })
+                        let mut merged =
+                            Placement::bin(x0, y0, BinSpec { cells: [x1 - x0, y1 - y0], ..chosen[0].bin.clone() });
+                        merged.content = Some(contents::unique_name(&s.project.placements, &content_name_of(&merged)));
+                        merged.pinned = true;
+                        merged
                     })
                 };
                 if let Some(merged) = merged {
@@ -3111,10 +3644,16 @@ impl DrawerPanel {
                             Some(p) if p.holder.is_none() => {
                                 let [w, d] = p.bin.cells;
                                 s.project.placements.remove(i);
+                                // The pieces are one new content, where the bin stood.
+                                let probe = Placement::bin(0, 0, BinSpec { cells: [1, 1], ..p.bin.clone() });
+                                let name = contents::unique_name(&s.project.placements, &content_name_of(&probe));
                                 for cx in 0..w {
                                     for cy in 0..d {
                                         let bin = BinSpec { cells: [1, 1], ..p.bin.clone() };
-                                        s.project.placements.push(Placement::bin(p.x + cx, p.y + cy, bin));
+                                        let mut piece = Placement::bin(p.x + cx, p.y + cy, bin);
+                                        piece.content = Some(name.clone());
+                                        piece.pinned = true;
+                                        s.project.placements.push(piece);
                                     }
                                 }
                                 true
@@ -3128,12 +3667,15 @@ impl DrawerPanel {
                     }
                 }
             }
-            GridChange::Selected { items } => {
+            GridChange::Selected { mut items } => {
+                items.retain(|i| i != "ghost");
                 // A bin is set up in the Contents step: picking one goes there.
                 if !items.is_empty() {
                     let mut s = self.state.borrow_mut();
                     s.tab = STEP_CONTENTS;
                     s.reached = s.reached.max(STEP_CONTENTS);
+                    // The bin's settings take the gallery's place.
+                    s.adding = None;
                 }
                 self.select(items)
             }
@@ -3174,7 +3716,10 @@ impl DrawerPanel {
 
 impl GuestPanel for DrawerPanel {
     fn new(_id: String, state: Option<String>) -> DrawerPanel {
-        let state = state.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let mut state: PanelState = state.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // A project from before contents: what was set up becomes contents.
+        lang::set(&crate::host_info().language);
+        contents::name_unnamed(&mut state.project.placements, content_name_of);
         DrawerPanel { state: RefCell::new(state), plan: RefCell::new(None) }
     }
 
@@ -3388,6 +3933,85 @@ impl GuestPanel for DrawerPanel {
                 self.state.borrow_mut().zip = value.as_str() == Some("zip");
                 Vec::new()
             }
+            Event::TableSelect { id, row } if id == "contents" => {
+                // A content's row: its first copy is picked, and with it all of them.
+                let first = row.and_then(|name| {
+                    self.with_plan(|p| {
+                        p.placements
+                            .iter()
+                            .find(|q| q.placement.content.as_deref() == Some(name.as_str()))
+                            .map(|q| item_id(&q.placement))
+                    })
+                    .flatten()
+                });
+                if let Some(id) = first {
+                    self.select(vec![id]);
+                }
+                Vec::new()
+            }
+            Event::Changed { id, value } if id == "content_name" => {
+                self.rename_content(value.as_str().unwrap_or_default())
+            }
+            Event::Changed { id, value } if id == "content_count" => {
+                self.set_count(value.as_f64().unwrap_or(0.0).round().max(0.0) as u32)
+            }
+            Event::Click { id } if id == "separate" => {
+                let first = self.state.borrow().selected_items.first().cloned();
+                if let Some(i) = first.and_then(|id| self.index_of(&id)) {
+                    self.adopt_plan();
+                    contents::separate(&mut self.state.borrow_mut().project.placements, i);
+                    self.changed();
+                }
+                Vec::new()
+            }
+            Event::Click { id } if id == "arrange" => self.arrange(),
+            Event::Click { id } if id == "add_contents" => {
+                let units = self.with_plan(|p| p.heights.front).unwrap_or(6);
+                let wall = self.with_plan(|p| p.kind == Kind::Wall).unwrap_or(false);
+                let mut s = self.state.borrow_mut();
+                s.selected_items.clear();
+                s.adding = Some(Adding {
+                    tab: if wall { "holders" } else { "bins" }.into(),
+                    cells: [1, 1],
+                    units,
+                    count: 1,
+                    ..Adding::default()
+                });
+                Vec::new()
+            }
+            Event::Click { id } if id == "gallery_close" => {
+                self.state.borrow_mut().adding = None;
+                Vec::new()
+            }
+            Event::Click { id } if id.starts_with("tile:") => {
+                let tile = id["tile:".len()..].to_string();
+                let first = gallery::tile(&tile).and_then(|t| gallery::choices(t).first().map(|(v, _)| v.clone()));
+                if let Some(a) = &mut self.state.borrow_mut().adding {
+                    a.tile = Some(tile.clone());
+                    a.choice = first.unwrap_or_default();
+                    if tile == "small" {
+                        a.units = 3;
+                    }
+                }
+                Vec::new()
+            }
+            Event::Changed { id, value } if id.starts_with("gallery_") => {
+                if let Some(a) = &mut self.state.borrow_mut().adding {
+                    let n = value.as_f64().map(|v| v.round().max(1.0) as u32);
+                    match (&id["gallery_".len()..], n, value.as_str()) {
+                        ("search", _, Some(t)) => a.search = t.to_string(),
+                        ("tab", _, Some(t)) => a.tab = t.to_string(),
+                        ("choice", _, Some(t)) => a.choice = t.to_string(),
+                        ("w", Some(n), _) => a.cells[0] = n,
+                        ("d", Some(n), _) => a.cells[1] = n,
+                        ("units", Some(n), _) => a.units = n,
+                        ("count", Some(n), _) => a.count = n,
+                        _ => {}
+                    }
+                }
+                Vec::new()
+            }
+            Event::Click { id } if id == "gallery_add" => self.gallery_add(),
             Event::Click { id } if id == "sel_row_add" => self.row_count(true),
             Event::Click { id } if id == "sel_row_del" => self.row_count(false),
             Event::Changed { id, value } => {
@@ -3949,7 +4573,7 @@ mod tests {
         assert!(by_id(&v, "sel_is").is_some() && by_id(&v, "sel_clear").is_some());
         click(&panel, "sel_clear");
         let v = view(&panel);
-        assert!(by_id(&v, "sel_is").is_none() && by_id(&v, "auto").is_some(), "back to filling");
+        assert!(by_id(&v, "sel_is").is_none() && by_id(&v, "add_contents").is_some(), "back to the contents");
     }
 
     /// Print: library or ZIP, and one button for it; the warnings show there.
@@ -4002,6 +4626,226 @@ mod tests {
                 .iter()
                 .all(|z| !z["id"].as_str().unwrap().starts_with("piece_"))
         );
+    }
+
+    /// The plan's contents: (name, size, count).
+    fn content_rows(panel: &DrawerPanel) -> Vec<(String, [u32; 2], u32)> {
+        panel
+            .with_plan(|p| {
+                let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+                contents::contents(&all).into_iter().map(|c| (c.name, c.cells, c.count)).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A fresh drawer has no contents: it starts from a mix, whose sizes become contents.
+    #[test]
+    fn an_empty_start_offers_mixes_that_become_contents() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(2));
+        let v = view(&panel);
+        assert!(by_id(&v, "contents").is_none(), "no contents yet");
+        assert!(by_id(&v, "mix:0").is_some(), "mixes to start from");
+        click(&panel, "mix:0");
+        let rows = content_rows(&panel);
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|(name, ..)| name.ends_with(" bin")), "{rows:?}");
+        let v = view(&panel);
+        let table = by_id(&v, "contents").expect("the contents list");
+        assert_eq!(table["rows"].as_array().unwrap().len(), rows.len());
+        let cells: u32 = panel.with_plan(|p| p.grid.cells[0] * p.grid.cells[1]).unwrap();
+        let used: u32 = panel
+            .with_plan(|p| contents::cells_used(&p.placements.iter().map(|q| q.placement.clone()).collect::<Vec<_>>()))
+            .unwrap();
+        assert_eq!(used, cells, "a mix fills every cell");
+    }
+
+    /// Picking a content's row opens it; its copies change together, one can be made separate,
+    /// and it can be renamed and counted.
+    #[test]
+    fn a_content_is_set_up_for_all_its_copies() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "mix:0");
+        let (name, _, count) = content_rows(&panel).into_iter().find(|r| r.2 > 1).expect("a content with copies");
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        let v = view(&panel);
+        assert_eq!(by_id(&v, "content_name").unwrap()["value"], name.as_str());
+        assert_eq!(by_id(&v, "content_count").unwrap()["value"], f64::from(count));
+        // Every copy is marked in the plan.
+        assert_eq!(by_id(&v, "grid").unwrap()["selected"].as_array().unwrap().len(), count as usize);
+
+        change(&panel, "sel_div_x", json!(3));
+        let copies = |panel: &DrawerPanel, name: &str| {
+            panel
+                .state
+                .borrow()
+                .project
+                .placements
+                .iter()
+                .filter(|p| p.content.as_deref() == Some(name))
+                .map(|p| p.bin.dividers)
+                .collect::<Vec<_>>()
+        };
+        assert!(copies(&panel, &name).iter().all(|d| d[0] == 3), "all copies changed");
+
+        click(&panel, "separate");
+        let rows = content_rows(&panel);
+        let own = format!("{name} 2");
+        assert!(rows.iter().any(|r| r.0 == own && r.2 == 1), "{rows:?}");
+        change(&panel, "sel_div_x", json!(1));
+        assert!(copies(&panel, &name).iter().all(|d| d[0] == 3), "the others keep theirs");
+        assert!(copies(&panel, &own).iter().all(|d| d[0] == 1));
+
+        change(&panel, "content_name", json!("Screws"));
+        assert!(content_rows(&panel).iter().any(|r| r.0 == "Screws"));
+        assert!(panel.state.borrow().project.placements.iter().any(|p| p.label.as_deref() == Some("Screws")));
+        // A name taken by another content gets a number.
+        change(&panel, "content_name", json!(name.clone()));
+        assert!(content_rows(&panel).iter().any(|r| r.0 == format!("{name} 2")), "{:?}", content_rows(&panel));
+    }
+
+    /// Fewer copies leave room the plain bins fill; more copies take it back.
+    #[test]
+    fn counting_copies_down_and_up() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "mix:0");
+        let (name, _, count) = content_rows(&panel).into_iter().find(|r| r.2 > 1).unwrap();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        change(&panel, "content_count", json!(count - 1));
+        assert_eq!(content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2, count - 1);
+        change(&panel, "content_count", json!(count));
+        assert_eq!(content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2, count);
+        // More than fits: as many as find room, and a note.
+        let before = content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2;
+        change(&panel, "content_count", json!(count + 50));
+        assert_eq!(content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2, before, "the grid is full");
+        change(&panel, "content_count", json!(0));
+        assert!(!content_rows(&panel).iter().any(|r| r.0 == name), "0 takes the content out");
+    }
+
+    /// A bin moved by hand stays where it was put when the rest is arranged again.
+    #[test]
+    fn a_moved_bin_stays_when_arranging_again() {
+        let panel = open();
+        change(&panel, "cover", json!("partial"));
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "mix:0");
+        // Free a cell, then move a 1×1 or the smallest bin there by hand.
+        let (name, _, _) = content_rows(&panel).into_iter().next().unwrap();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        let item = panel.state.borrow().selected_items[0].clone();
+        let ny = panel.with_plan(|p| p.grid.cells[1]).unwrap();
+        change(&panel, "content_count", json!(1));
+        let item = panel.state.borrow().selected_items.first().cloned().unwrap_or(item);
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Moved { item, x: 0.0, y: (ny - 1) as f32 } });
+        let pinned: Vec<Placement> =
+            panel.state.borrow().project.placements.iter().filter(|p| p.pinned).cloned().collect();
+        click(&panel, "arrange");
+        let after = panel.state.borrow().project.placements.clone();
+        for p in &pinned {
+            assert!(after.contains(p), "moved by hand, kept: {p:?}");
+        }
+    }
+
+    /// The gallery: tiles, a pick with its kinds, the dashed spot in the plan, and adding.
+    #[test]
+    fn contents_are_added_from_the_gallery() {
+        let panel = open();
+        change(&panel, "cover", json!("partial"));
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "add_contents");
+        let v = view(&panel);
+        let tiles = |v: &Value| {
+            nodes(v)
+                .into_iter()
+                .filter_map(|n| n["id"].as_str())
+                .filter(|i| i.starts_with("tile:"))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(tiles(&v).contains(&"tile:plain".to_string()) && !tiles(&v).contains(&"tile:batteries".to_string()));
+        change(&panel, "gallery_tab", json!("holders"));
+        assert!(tiles(&view(&panel)).contains(&"tile:batteries".to_string()));
+        change(&panel, "gallery_search", json!("socket"));
+        assert_eq!(tiles(&view(&panel)), ["tile:sockets"]);
+        change(&panel, "gallery_search", json!(""));
+
+        click(&panel, "tile:batteries");
+        let v = view(&panel);
+        let choice = by_id(&v, "gallery_choice").expect("the kinds of batteries");
+        assert!(choice["options"].as_array().unwrap().len() >= 6);
+        assert!(
+            by_id(&v, "grid").unwrap()["items"].as_array().unwrap().iter().any(|i| i["id"] == "ghost"),
+            "the dashed spot"
+        );
+        change(&panel, "gallery_choice", json!("18650"));
+        change(&panel, "gallery_count", json!(2));
+        click(&panel, "gallery_add");
+        let rows = content_rows(&panel);
+        let added = rows.iter().find(|r| r.0.contains("18650")).unwrap_or_else(|| panic!("{rows:?}"));
+        assert_eq!(added.2, 2);
+        let v = view(&panel);
+        assert!(by_id(&v, "content_name").is_some(), "the new content is open to set up");
+        assert!(by_id(&v, "grid").unwrap()["items"].as_array().unwrap().iter().all(|i| i["id"] != "ghost"));
+
+        // A plain bin of a size.
+        click(&panel, "add_contents");
+        click(&panel, "tile:plain");
+        change(&panel, "gallery_w", json!(2));
+        click(&panel, "gallery_add");
+        assert!(content_rows(&panel).iter().any(|r| r.0.starts_with("2×1 bin")), "{:?}", content_rows(&panel));
+    }
+
+    /// Picking a bin in the plan while the gallery is open leaves the gallery for that bin.
+    #[test]
+    fn picking_a_bin_leaves_the_gallery() {
+        let panel = open();
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "mix:0");
+        click(&panel, "add_contents");
+        assert!(by_id(&view(&panel), "tile:plain").is_some());
+        select_first_bin(&panel);
+        let v = view(&panel);
+        assert!(by_id(&v, "tile:plain").is_none() && by_id(&v, "content_name").is_some());
+    }
+
+    /// A wall's gallery has wall parts only.
+    #[test]
+    fn a_wall_gallery_offers_wall_parts() {
+        let panel = open();
+        change(&panel, "kind", json!("wall"));
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "add_contents");
+        let v = view(&panel);
+        let tiles: Vec<&str> =
+            nodes(&v).into_iter().filter_map(|n| n["id"].as_str()).filter(|i| i.starts_with("tile:")).collect();
+        assert!(
+            tiles.contains(&"tile:hopper")
+                && tiles.iter().all(|t| matches!(&t[5..], "tray" | "hopper") || t[5..].starts_with("wall_")),
+            "{tiles:?}"
+        );
+        click(&panel, "tile:wall_hooks");
+        click(&panel, "gallery_add");
+        assert_eq!(content_rows(&panel).len(), 1);
+    }
+
+    /// A project saved before contents: the bins someone set up become contents.
+    #[test]
+    fn an_old_project_gets_its_contents() {
+        let mut project = default_project();
+        let mut screws = Placement::bin(0, 0, BinSpec { cells: [1, 1], units: 6, ..BinSpec::default() });
+        screws.label = Some("Screws".into());
+        let plain = Placement::bin(1, 0, BinSpec { cells: [1, 1], units: 6, ..BinSpec::default() });
+        project.placements = vec![screws.clone(), Placement { x: 2, ..screws }, plain];
+        let state = PanelState { project, ..PanelState::default() };
+        let panel = DrawerPanel::new("drawer".into(), Some(serde_json::to_string(&state).unwrap()));
+        let rows = content_rows(&{
+            change(&panel, "left_tabs", json!(2));
+            panel
+        });
+        assert_eq!(rows.iter().map(|r| (r.0.as_str(), r.2)).collect::<Vec<_>>(), [("Screws", 2)]);
     }
 
     /// In English a new project is named in English.

@@ -4,6 +4,7 @@
 //! export need the `geometry` feature.
 
 pub mod catalog;
+pub mod contents;
 pub mod grid;
 pub mod layout;
 pub mod model;

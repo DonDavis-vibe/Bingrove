@@ -45,7 +45,7 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
       file notes and the calibration folder (Calibration / Kalibrierung).
 - [ ] Build, install, desk round with pictures.
 
-## Phase 2: the four steps (Bingrove)
+## Phase 2: the four steps (Bingrove) ✔
 
 - [ ] `Tabs` become the steps Space / Plate / Contents / Print, with a ✓ once a step has what it
       needs. Back and Next at the end of each step, and every step stays clickable.
@@ -56,7 +56,7 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
       destination, print lists, calibration pieces, and all plan warnings in one place.
 - [ ] Build, install, desk round.
 
-## Phase 3: contents (Bingrove core + panel + AI tools)
+## Phase 3: contents (Bingrove core + panel + AI tools) (built, on the desk)
 
 - [ ] Model: a project holds **contents**: a name, a bin or holder spec, and a count. Each
       placement points at its content and may be pinned (placed by hand). This grows from
@@ -97,5 +97,6 @@ No new plugin API: every plugin gets it, old Bingrove and Texgrove included.
 - Phase 0 (Meshgrove forms): agreed on the desk on 2026-11-28 after one round of fixes
   (fields fill, checkboxes one per line, tables fill).
 - Phase 1 (tidy rules in Bingrove): agreed on the desk on 2026-11-28, 11 of 11.
+- Phase 2 (four steps): agreed on the desk on 2026-11-28, 6 of 6.
 
 (filled in after each phase)
