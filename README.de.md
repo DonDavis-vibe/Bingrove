@@ -87,7 +87,7 @@ Selbst bauen: siehe [Entwicklung](#entwicklung).
 
 ## Das Panel
 
-![Bingroves Panel in Meshgrove: Einstellungen der Schublade, das Raster der Bins, die 3D-Vorschau im blauen Umriss der Schublade und die Teileliste](assets/screenshot-panel.de.png)
+![Bingroves Panel in Meshgrove: Schritt 3 von 4, der Inhalt einer Schublade als Liste, der Plan ihrer Bins mit einem Akkuhalter, die 3D-Vorschau im blauen Umriss der Schublade und die Teile zum Drucken](assets/screenshot-panel.de.png)
 
 Das Panel hat drei Teile:
 

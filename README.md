@@ -85,7 +85,7 @@ To build it yourself, see [Development](#development).
 
 ## Using the panel
 
-![Bingrove's panel in Meshgrove: the drawer's settings, the grid of bins, the 3D preview inside the blue outline of the drawer and the parts list](assets/screenshot-panel.png)
+![Bingrove's panel in Meshgrove: step 3 of 4, the contents of a drawer as a list, the plan of its bins with a battery holder, the 3D preview inside the blue outline of the drawer and the parts to print](assets/screenshot-panel.png)
 
 The panel has three parts:
 
