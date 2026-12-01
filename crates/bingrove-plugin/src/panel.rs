@@ -67,7 +67,15 @@ pub(crate) struct PanelState {
     pub reached: usize,
     /// Contents being added from the gallery; none: the contents list shows.
     pub adding: Option<Adding>,
+    /// What the saved state was written by: 0 before the four steps and contents (its `tab`
+    /// counted Project, Layout, Output, and its plain bins were all wanted), [`STATE_VERSION`]
+    /// since.
+    #[serde(default)]
+    pub version: u32,
 }
+
+/// The version of [`PanelState`] this Bingrove writes.
+const STATE_VERSION: u32 = 1;
 
 /// The gallery's state while contents are added.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -113,6 +121,7 @@ impl Default for PanelState {
             zip: false,
             reached: 0,
             adding: None,
+            version: STATE_VERSION,
         }
     }
 }
@@ -126,8 +135,27 @@ fn bins_of(p: &Plan) -> Mix {
 }
 
 impl PanelState {
-    pub(crate) fn from_project(project: DrawerProject) -> Self {
+    /// A project file opened in the panel. One from before contents keeps every bin it had:
+    /// its plain bins become contents too.
+    pub(crate) fn from_project(mut project: DrawerProject) -> Self {
+        contents::name_unnamed(&mut project.placements, content_name_of, |_| true);
         PanelState { project, ..PanelState::default() }
+    }
+
+    /// A state saved by an older Bingrove: its plain bins were wanted bins (they become
+    /// contents, so arranging keeps them), and its tab means the step of the same part.
+    fn upgrade(&mut self) {
+        if self.version < 1 {
+            contents::name_unnamed(&mut self.project.placements, content_name_of, |_| true);
+            // Project, Layout, Output → Space, Contents, Print.
+            self.tab = match self.tab {
+                1 => STEP_CONTENTS,
+                2 => STEP_PRINT,
+                _ => STEP_SPACE,
+            };
+            self.reached = self.reached.max(self.tab);
+        }
+        self.version = STATE_VERSION;
     }
 }
 
@@ -737,12 +765,25 @@ impl DrawerPanel {
     /// Takes the plan's (repaired, filled) placements back into the project, so edits start
     /// from what the user sees.
     fn adopt_plan(&self) {
-        let placements = self.with_plan(|p| p.placements.iter().map(|q| q.placement.clone()).collect::<Vec<_>>());
-        if let Some(placements) = placements {
+        let adopted = self.with_plan(|p| {
+            let placements: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
+            (placements, p.cover, p.grid.clone(), p.heights)
+        });
+        if let Some((placements, cover, grid, h)) = adopted {
             let mut s = self.state.borrow_mut();
+            // What the solver placed for requested items comes first, the fill after it: the
+            // items are wanted bins even when plain (an AI's item without a name).
+            let requested = if s.project.placements.is_empty() && !s.project.items.is_empty() {
+                bingrove_core::solver::auto_layout_cover(&grid, &s.project.items, h, Cover::Partial).0.len()
+            } else {
+                0
+            };
             s.project.placements = placements;
             s.project.items.clear();
-            contents::name_unnamed(&mut s.project.placements, content_name_of);
+            // Where the planner leaves cells free, no bin is fill: every one is a content.
+            contents::name_unnamed(&mut s.project.placements, content_name_of, |i| {
+                cover == Cover::Partial || i < requested
+            });
         }
     }
 
@@ -767,9 +808,20 @@ impl DrawerPanel {
         let area = cells[0] * cells[1];
         match suggest::place(cells, &mix, h) {
             Some(mut placements) => {
-                // Each size of the mix is a content ("2×1 bin"), to rename and set up.
-                for p in &mut placements {
-                    p.content = Some(content_name_of(p));
+                // Each size of the mix is a content ("2×1 bin"), to rename and set up; a size in
+                // two heights (the back rows are taller) is two contents ("2×1 bin, 12u").
+                let heights = |p: &Placement, all: &[Placement]| {
+                    all.iter().filter(|q| q.cells() == p.cells()).any(|q| q.bin.units != p.bin.units)
+                };
+                let names: Vec<String> = placements
+                    .iter()
+                    .map(|p| {
+                        let name = content_name_of(p);
+                        if heights(p, &placements) { format!("{name}, {}u", p.bin.units) } else { name }
+                    })
+                    .collect();
+                for (p, name) in placements.iter_mut().zip(names) {
+                    p.content = Some(name);
                 }
                 let mut s = self.state.borrow_mut();
                 s.project.placements = placements;
@@ -1484,6 +1536,22 @@ impl DrawerPanel {
                 enabled: !kinds.is_empty(),
             },
         ]));
+        // Items asked for (by an AI or a preset) and a layout made since: the solver lays the
+        // items out afresh.
+        if !s.project.items.is_empty() && !s.project.placements.is_empty() {
+            nodes.push(Node::row(vec![
+                Node::Button {
+                    id: "auto".into(),
+                    label: tr("Automatisch belegen", "Lay out automatically").into(),
+                    primary: false,
+                    enabled: !s.busy,
+                },
+                Node::Label {
+                    text: tr("legt die gewünschten Fächer neu aus", "lays the requested bins out afresh").into(),
+                    style: TextStyle::Small,
+                },
+            ]));
+        }
         nodes.push(Node::Label {
             text: tr(
                 "Eine Zeile oder ein Fach im Plan anklicken, um es einzustellen. Ein verschobenes Fach bleibt, wo du es hinlegst (📌).",
@@ -1971,13 +2039,27 @@ impl DrawerPanel {
         };
         let all: Vec<Placement> = p.placements.iter().map(|q| q.placement.clone()).collect();
         let kinds = contents::contents(&all);
+        // Only the bins clicked are selected (the editor's Delete, Merge and arrow keys act on
+        // them); the other copies of their contents carry a mark instead.
+        let chosen: Vec<usize> = if s.adding.is_some() {
+            Vec::new()
+        } else {
+            s.selected_items.iter().filter_map(|id| all.iter().position(|pl| item_id(pl) == *id)).collect()
+        };
+        let siblings: Vec<usize> =
+            contents::copies_of(&all, &chosen).into_iter().filter(|i| !chosen.contains(i)).collect();
         let items = p
             .placements
             .iter()
-            .map(|q| {
+            .enumerate()
+            .map(|(i, q)| {
                 let pl = &q.placement;
                 let [w, d] = pl.cells();
                 let mut badges = vec![format!("{}u", pl.bin.units)];
+                // Another copy of the picked content: it changes with it.
+                if siblings.contains(&i) {
+                    badges.insert(0, tr("Kopie", "copy").into());
+                }
                 if pl.bin.dividers != [1, 1] {
                     badges.push(format!("{}×{}", pl.bin.dividers[0], pl.bin.dividers[1]));
                 }
@@ -2014,7 +2096,8 @@ impl DrawerPanel {
                     })),
                     badges: if plate { Vec::new() } else { badges },
                     actions: actions.clone(),
-                    locked: false,
+                    // The bins are only shown while the plate is set up: they cannot be moved then.
+                    locked: plate,
                 }
             })
             .collect();
@@ -2046,15 +2129,9 @@ impl DrawerPanel {
             snap_div: 1,
             zones,
             items,
-            // Every copy of the picked content is marked: they change together. While the
-            // gallery is open none is, so a click on any bin picks it (and leaves the gallery).
-            selected: if s.adding.is_some() {
-                Vec::new()
-            } else {
-                let chosen: Vec<usize> =
-                    s.selected_items.iter().filter_map(|id| all.iter().position(|pl| item_id(pl) == *id)).collect();
-                contents::copies_of(&all, &chosen).into_iter().map(|i| item_id(&all[i])).collect()
-            },
+            // The bins clicked. While the gallery is open none is, so a click on any bin picks it
+            // (and leaves the gallery).
+            selected: chosen.iter().map(|&i| item_id(&all[i])).collect(),
             height: None,
         })
     }
@@ -2107,15 +2184,21 @@ impl DrawerPanel {
         self.edit_copies(&chosen, f);
     }
 
-    /// Applies `f` to placements `chosen` and every other copy of their contents.
+    /// Applies `f` to placements `chosen` and every other copy of their contents. Copies whose
+    /// footprint changed (another holder, another size) are placed anew around the rest; when
+    /// they do not all find room, nothing changes and the panel says how many would not.
     fn edit_copies(&self, chosen: &[usize], mut f: impl FnMut(&mut Placement)) {
         if chosen.is_empty() {
             return;
         }
+        let Some([nx, ny]) = self.with_plan(|p| p.grid.cells) else { return };
         self.adopt_plan();
+        let mut refused = None;
         {
             let mut s = self.state.borrow_mut();
-            for i in contents::copies_of(&s.project.placements, chosen) {
+            let before = s.project.placements.clone();
+            let copies = contents::copies_of(&s.project.placements, chosen);
+            for &i in &copies {
                 if let Some(p) = s.project.placements.get_mut(i) {
                     f(p);
                 }
@@ -2125,8 +2208,25 @@ impl DrawerPanel {
                     s.project.placements[i].content = Some(name);
                 }
             }
+            let grown: Vec<usize> =
+                copies.iter().copied().filter(|&i| s.project.placements[i].cells() != before[i].cells()).collect();
+            if !grown.is_empty()
+                && let Err(missing) = contents::refit(&mut s.project.placements, &grown, nx, ny)
+            {
+                refused = Some((missing, grown.len()));
+                s.project.placements = before;
+            }
         }
         self.changed();
+        if let Some((missing, of)) = refused {
+            self.state.borrow_mut().message = Some((
+                Level::Warn,
+                tf!(
+                    "So passen {missing} der {of} Fächer nicht mehr hinein: zuerst weniger nehmen oder Platz machen. Nichts wurde geändert.",
+                    "That way {missing} of the {of} bins would no longer fit: take fewer or make room first. Nothing was changed."
+                ),
+            ));
+        }
     }
 
     /// The picked content's new name, for all its copies (and their caption in the plan); a
@@ -2191,8 +2291,16 @@ impl DrawerPanel {
         }
         self.changed();
         if keep_selected {
-            // The picked copy may be the one that went: then the content's first one is picked.
-            let gone = first.as_ref().is_none_or(|id| self.index_of(id).is_none());
+            // The picked copy may be the one that went (a filling bin may stand where it stood
+            // now): then the content's first one is picked.
+            let gone = first.as_ref().is_none_or(|id| {
+                self.with_plan(|p| {
+                    !p.placements.iter().any(|q| {
+                        item_id(&q.placement) == *id && q.placement.content.as_deref() == Some(content.as_str())
+                    })
+                })
+                .unwrap_or(true)
+            });
             let first_copy = self
                 .with_plan(|p| {
                     p.placements
@@ -2314,6 +2422,8 @@ impl DrawerPanel {
             let mut s = self.state.borrow_mut();
             let mut placements = s.project.placements.clone();
             if to.content.is_none() {
+                // As it will be (a resized one is another kind): it joins a content of that kind.
+                placements[i] = to.clone();
                 contents::give_content(&mut placements, i, &content_name_of(&to));
                 to.content = placements[i].content.clone();
             }
@@ -3627,7 +3737,12 @@ impl DrawerPanel {
                             other => other.clone(),
                         }
                     };
-                    return self.put(i, Placement { content, ..to });
+                    // Its caption follows a new name, as when a copy is separated.
+                    let label = match (&content, &to.content, &to.label) {
+                        (Some(new), Some(old), Some(_)) if new != old => Some(new.clone()),
+                        _ => to.label.clone(),
+                    };
+                    return self.put(i, Placement { content, label, ..to });
                 }
             }
             GridChange::Created { x, y, w, h } => {
@@ -3782,7 +3897,7 @@ impl GuestPanel for DrawerPanel {
         let mut state: PanelState = state.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
         // A project from before contents: what was set up becomes contents.
         lang::set(&crate::host_info().language);
-        contents::name_unnamed(&mut state.project.placements, content_name_of);
+        state.upgrade();
         DrawerPanel { state: RefCell::new(state), plan: RefCell::new(None) }
     }
 
@@ -4730,7 +4845,20 @@ mod tests {
         click(&panel, "mix:0");
         let rows = content_rows(&panel);
         assert!(!rows.is_empty());
-        assert!(rows.iter().all(|(name, ..)| name.ends_with(" bin")), "{rows:?}");
+        // Named by size, and by height where one size comes in two ("3×1 bin, 12u").
+        assert!(rows.iter().all(|(name, ..)| name.contains(" bin")), "{rows:?}");
+        for (name, size, _) in &rows {
+            let units: Vec<u32> = panel
+                .state
+                .borrow()
+                .project
+                .placements
+                .iter()
+                .filter(|p| p.content.as_deref() == Some(name.as_str()))
+                .map(|p| p.bin.units)
+                .collect();
+            assert!(units.windows(2).all(|w| w[0] == w[1]), "{name} {size:?}: one height per content");
+        }
         let v = view(&panel);
         let table = by_id(&v, "contents").expect("the contents list");
         assert_eq!(table["rows"].as_array().unwrap().len(), rows.len());
@@ -4753,8 +4881,16 @@ mod tests {
         let v = view(&panel);
         assert_eq!(by_id(&v, "content_name").unwrap()["value"], name.as_str());
         assert_eq!(by_id(&v, "content_count").unwrap()["value"], f64::from(count));
-        // Every copy is marked in the plan.
-        assert_eq!(by_id(&v, "grid").unwrap()["selected"].as_array().unwrap().len(), count as usize);
+        // The picked copy is selected in the plan, the others carry a mark.
+        let grid = by_id(&v, "grid").unwrap();
+        assert_eq!(grid["selected"].as_array().unwrap().len(), 1);
+        let marked = grid["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["badges"].as_array().is_some_and(|b| b.iter().any(|b| b == "copy")))
+            .count();
+        assert_eq!(marked, count as usize - 1);
 
         change(&panel, "sel_div_x", json!(3));
         let copies = |panel: &DrawerPanel, name: &str| {
@@ -5095,7 +5231,15 @@ mod tests {
         assert_eq!(content_rows(&panel).len(), 1);
     }
 
-    /// A project saved before contents: the bins someone set up become contents.
+    /// A state saved by an older Bingrove (no `version`), on its old tab `tab`.
+    fn old_state(project: DrawerProject, tab: usize) -> String {
+        let mut state = serde_json::to_value(PanelState { project, tab, ..PanelState::default() }).unwrap();
+        state.as_object_mut().unwrap().remove("version");
+        state.to_string()
+    }
+
+    /// A project saved before contents: the bins someone set up become contents, and so do its
+    /// plain bins (they were wanted, arranging must keep them). Its tab opens the same part.
     #[test]
     fn an_old_project_gets_its_contents() {
         let mut project = default_project();
@@ -5103,13 +5247,226 @@ mod tests {
         screws.label = Some("Screws".into());
         let plain = Placement::bin(1, 0, BinSpec { cells: [1, 1], units: 6, ..BinSpec::default() });
         project.placements = vec![screws.clone(), Placement { x: 2, ..screws }, plain];
+        let panel = DrawerPanel::new("drawer".into(), Some(old_state(project, 1)));
+        assert_eq!(panel.state.borrow().tab, STEP_CONTENTS, "Layout opens Contents");
+        let rows = content_rows(&panel);
+        assert_eq!(rows.iter().map(|r| (r.0.as_str(), r.2)).collect::<Vec<_>>(), [("Screws", 2), ("1×1 bin", 1)]);
+        // Output opens Print; a state of this Bingrove keeps its step.
+        let panel = DrawerPanel::new("drawer".into(), Some(old_state(default_project(), 2)));
+        assert_eq!(panel.state.borrow().tab, STEP_PRINT);
+        let now = serde_json::to_string(&PanelState { tab: STEP_PLATE, ..PanelState::default() }).unwrap();
+        assert_eq!(DrawerPanel::new("drawer".into(), Some(now)).state.borrow().tab, STEP_PLATE);
+    }
+
+    /// A project of `kind` from before contents with `placements`, opened in the Contents step.
+    fn old_project(kind: Kind, placements: Vec<Placement>) -> DrawerPanel {
+        let mut project = default_project();
+        project.options.kind = kind;
+        project.placements = placements;
+        DrawerPanel::new("drawer".into(), Some(old_state(project, 1)))
+    }
+
+    fn plain(x: u32, y: u32, w: u32, d: u32) -> Placement {
+        Placement::bin(x, y, BinSpec { cells: [w, d], units: 6, ..BinSpec::default() })
+    }
+
+    /// The bins of a plan: (size, how many).
+    fn sizes(panel: &DrawerPanel) -> Vec<([u32; 2], usize)> {
+        let mut out: Vec<([u32; 2], usize)> = Vec::new();
+        for p in placed(panel) {
+            match out.iter_mut().find(|(c, _)| *c == p.cells()) {
+                Some((_, n)) => *n += 1,
+                None => out.push((p.cells(), 1)),
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Davis's repros: an old wall's plain trays, an old surface's plain bin under a dropped
+    /// one and an old full drawer's plain 3×1 bins all stay.
+    #[test]
+    fn old_projects_keep_their_plain_bins() {
+        // A wall: three plain trays and a hook holder; arranging again keeps all four.
+        let mut hooks = plain(0, 1, 1, 1);
+        set_holder(&mut hooks, "wall_hooks");
+        let wall = old_project(Kind::Wall, vec![plain(0, 0, 2, 1), plain(2, 0, 2, 1), plain(4, 0, 2, 1), hooks]);
+        assert_eq!(placed(&wall).len(), 4);
+        click(&wall, "arrange");
+        assert_eq!(placed(&wall).len(), 4, "the trays stay: {:?}", sizes(&wall));
+        // A surface: the labelled bin dropped onto a plain one; four bins stay four.
+        let mut screws = plain(0, 0, 1, 1);
+        screws.label = Some("Screws".into());
+        let surface = old_project(Kind::Surface, vec![screws, plain(1, 0, 1, 1), plain(2, 0, 1, 1), plain(0, 1, 1, 1)]);
+        let first = placed(&surface).into_iter().find(|p| p.label.is_some()).unwrap();
+        move_to(&surface, &first, 1, 0);
+        assert_eq!(placed(&surface).len(), 4);
+        // A full drawer of plain 3×1 bins: arranging again keeps them 3×1, the parts stay.
+        let panel = open();
+        let [nx, ny] = panel.with_plan(|p| p.grid.cells).unwrap();
+        let rows: Vec<Placement> = (0..ny).flat_map(|y| (0..nx / 3).map(move |k| plain(k * 3, y, 3, 1))).collect();
+        let drawer = old_project(Kind::Drawer, rows);
+        let before = sizes(&drawer);
+        click(&drawer, "arrange");
+        assert_eq!(sizes(&drawer), before);
+    }
+
+    /// An AI's items without names on a wall: once the plan is taken over (any edit), they are
+    /// contents, so arranging keeps them.
+    #[test]
+    fn requested_items_without_names_are_kept() {
+        let mut project = default_project();
+        project.options.kind = Kind::Wall;
+        let bin = |w, d| bingrove_core::model::ItemRequest {
+            name: String::new(),
+            quantity: 2,
+            what: bingrove_core::model::ItemKind::Bin { cells: [w, d], units: None, dividers: [1, 1] },
+        };
+        project.items = vec![bin(2, 1), bin(1, 1)];
         let state = PanelState { project, ..PanelState::default() };
         let panel = DrawerPanel::new("drawer".into(), Some(serde_json::to_string(&state).unwrap()));
-        let rows = content_rows(&{
-            change(&panel, "left_tabs", json!(2));
-            panel
-        });
-        assert_eq!(rows.iter().map(|r| (r.0.as_str(), r.2)).collect::<Vec<_>>(), [("Screws", 2)]);
+        assert_eq!(placed(&panel).len(), 4);
+        change(&panel, "left_tabs", json!(2));
+        click(&panel, "arrange");
+        assert_eq!(placed(&panel).len(), 4, "{:?}", sizes(&panel));
+        assert!(placed(&panel).iter().all(|p| p.content.is_some()));
+    }
+
+    /// Another holder for a content with many copies: none is dropped quietly. They are placed
+    /// anew, or, when they do not all fit, nothing changes and the panel says how many.
+    #[test]
+    fn a_holder_for_every_copy_drops_none_quietly() {
+        let panel = mixed();
+        let (name, _, count) = content_rows(&panel).into_iter().max_by_key(|r| r.2).unwrap();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        let item = panel.state.borrow().selected_items[0].clone();
+        send(
+            &panel,
+            Event::Grid { id: "grid".into(), change: GridChange::Action { item, action: "holder_tape".into() } },
+        );
+        let after: u32 = content_rows(&panel).iter().filter(|r| r.0 == name).map(|r| r.2).sum();
+        let message = panel.state.borrow().message.clone();
+        match message {
+            Some((Level::Warn, text)) => {
+                assert!(text.contains(&format!("of the {count} bins")), "{text}");
+                assert_eq!(after, count, "nothing changed");
+                assert!(placed(&panel).iter().all(|p| p.holder.is_none() || p.content.as_deref() != Some(&name)));
+            }
+            _ => assert_eq!(after, count, "every copy kept"),
+        }
+        // With room made first (the biggest content taken out): every copy becomes a tape holder.
+        let panel = mixed();
+        let (big, ..) = content_rows(&panel).into_iter().max_by_key(|r| r.2).unwrap();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(big) });
+        change(&panel, "content_count", json!(0));
+        let (name, ..) = content_rows(&panel).into_iter().min_by_key(|r| r.2).unwrap();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        let count = content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2;
+        let item = panel.state.borrow().selected_items[0].clone();
+        send(
+            &panel,
+            Event::Grid { id: "grid".into(), change: GridChange::Action { item, action: "holder_tape".into() } },
+        );
+        let tapes = placed(&panel).iter().filter(|p| p.content.as_deref() == Some(&name) && p.holder.is_some()).count();
+        assert_eq!(tapes as u32, count, "{:?}", panel.state.borrow().message);
+    }
+
+    /// One click selects one bin: the editor's Delete takes that one, not every copy.
+    #[test]
+    fn delete_takes_the_clicked_bin_only() {
+        let panel = mixed();
+        let (name, _, count) = content_rows(&panel).into_iter().find(|r| r.2 > 2).unwrap();
+        let one = placed(&panel).into_iter().find(|p| p.content.as_deref() == Some(&name)).unwrap();
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Selected { items: vec![item_id(&one)] } });
+        let v = view(&panel);
+        let selected = by_id(&v, "grid").unwrap()["selected"].as_array().unwrap().clone();
+        assert_eq!(selected, [json!(item_id(&one))]);
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Deleted { items: vec![item_id(&one)] } });
+        assert_eq!(content_rows(&panel).iter().find(|r| r.0 == name).unwrap().2, count - 1);
+    }
+
+    /// Items asked for and a layout made since: "Lay out automatically" lays them out afresh.
+    #[test]
+    fn requested_items_can_be_laid_out_again() {
+        let mut project = default_project();
+        project.items = vec![bingrove_core::model::ItemRequest {
+            name: "Screws".into(),
+            quantity: 2,
+            what: bingrove_core::model::ItemKind::Bin { cells: [2, 1], units: None, dividers: [1, 1] },
+        }];
+        project.placements = vec![plain(0, 0, 1, 1)];
+        let state = PanelState { project, tab: STEP_CONTENTS, ..PanelState::default() };
+        let panel = DrawerPanel::new("drawer".into(), Some(serde_json::to_string(&state).unwrap()));
+        assert!(by_id(&view(&panel), "auto").is_some(), "offered");
+        click(&panel, "auto");
+        assert_eq!(placed(&panel).iter().filter(|p| p.cells() == [2, 1]).count(), 2, "the items are laid out");
+    }
+
+    /// A separated or resized copy is a content of its own, its caption too; a filling bin
+    /// resized to an existing content's size joins it.
+    #[test]
+    fn a_copy_of_its_own_takes_its_caption_along() {
+        let panel = mixed();
+        let (name, _, _) = content_rows(&panel).into_iter().find(|r| r.2 > 1).unwrap();
+        change(&panel, "left_tabs", json!(2));
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name.clone()) });
+        change(&panel, "content_name", json!("Parts"));
+        let copy = placed(&panel).into_iter().find(|p| p.content.as_deref() == Some("Parts")).unwrap();
+        let ny = panel.with_plan(|p| p.grid.cells[1]).unwrap();
+        let [w, d] = copy.cells();
+        // One cell smaller, where it stands.
+        let (nw, nd) = if w > 1 { (w - 1, d) } else { (w, d - 1) };
+        let change_size = GridChange::Resized {
+            item: item_id(&copy),
+            x: copy.x as f32,
+            y: (ny - copy.y - nd) as f32,
+            w: nw as f32,
+            h: nd as f32,
+        };
+        send(&panel, Event::Grid { id: "grid".into(), change: change_size });
+        let resized = placed(&panel).into_iter().find(|p| p.cells() == [nw, nd] && p.pinned).unwrap();
+        assert_eq!(resized.content.as_deref(), Some("Parts 2"));
+        assert_eq!(resized.label.as_deref(), Some("Parts 2"), "the caption follows");
+    }
+
+    /// Counting down keeps the content picked, even when a filling bin takes the picked
+    /// copy's cell.
+    #[test]
+    fn counting_down_keeps_the_content_picked() {
+        let panel = mixed();
+        let (name, _, count) = content_rows(&panel).into_iter().find(|r| r.2 > 1).unwrap();
+        // The last copy is the one that goes: pick it.
+        let last = placed(&panel).into_iter().filter(|p| p.content.as_deref() == Some(&name)).last().unwrap();
+        send(&panel, Event::Grid { id: "grid".into(), change: GridChange::Selected { items: vec![item_id(&last)] } });
+        change(&panel, "content_count", json!(count - 1));
+        let id = panel.state.borrow().selected_items[0].clone();
+        let picked = placed(&panel).into_iter().find(|p| item_id(p) == id).unwrap();
+        assert_eq!(picked.content.as_deref(), Some(name.as_str()));
+        assert!(by_id(&view(&panel), "content_name").is_some(), "its name and count still show");
+    }
+
+    /// In the plate step the bins are shown, not moved.
+    #[test]
+    fn bins_are_locked_while_the_plate_is_set_up() {
+        let panel = mixed();
+        change(&panel, "left_tabs", json!(STEP_PLATE));
+        let v = view(&panel);
+        let items = by_id(&v, "grid").unwrap()["items"].as_array().unwrap().clone();
+        assert!(items.iter().all(|i| i["locked"] == true));
+    }
+
+    /// Renaming a content or pinning a bin changes no mesh: the preview key stays.
+    #[test]
+    fn names_and_pins_need_no_new_preview() {
+        let panel = mixed();
+        let key = || panel.with_plan(|p| crate::preview::key(p, &panel.state.borrow().project.profile)).unwrap();
+        let before = key();
+        let (name, ..) = content_rows(&panel)[0].clone();
+        send(&panel, Event::TableSelect { id: "contents".into(), row: Some(name) });
+        change(&panel, "content_name", json!("Something else"));
+        assert_eq!(key(), before);
+        change(&panel, "sel_units", json!(3));
+        assert_ne!(key(), before, "a height is geometry");
     }
 
     /// In English a new project is named in English.

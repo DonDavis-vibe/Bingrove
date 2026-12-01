@@ -1,6 +1,8 @@
 //! What goes in, as kinds of bins with a count: a content is every placement that carries its
 //! name ([`Placement::content`]), its copies share their settings. Bins without a content only
-//! fill the rest of a drawer; the planner makes them anew where cells stay empty.
+//! fill the rest of a drawer that is filled exactly; the planner makes them anew where cells
+//! stay empty. Where it leaves cells free (a wall, a surface, a drawer whose cells may stay
+//! free) every bin is a content.
 //!
 //! Arranging packs the copies that were not put somewhere by hand ([`Placement::pinned`]): the
 //! tallest first, from the back row forward, as the solver places items.
@@ -55,16 +57,22 @@ pub fn is_plain(p: &Placement) -> bool {
 }
 
 /// A project from before contents: the bins someone set up become contents, identical ones one
-/// content, named by `name_of` (and numbered where two kinds would get one name). Plain bins
-/// stay what they were, the fill. Nothing changes when any bin has a content already.
-pub fn name_unnamed(placements: &mut [Placement], name_of: impl Fn(&Placement) -> String) -> bool {
+/// content, named by `name_of` (and numbered where two kinds would get one name). A plain bin
+/// becomes one too when `keep(index)` says it is wanted, not fill the planner makes anew (every
+/// bin of an old project, where the planner leaves cells free, a requested item); else it stays
+/// what it was, the fill. Nothing changes when any bin has a content already.
+pub fn name_unnamed(
+    placements: &mut [Placement],
+    name_of: impl Fn(&Placement) -> String,
+    keep: impl Fn(usize) -> bool,
+) -> bool {
     if placements.iter().any(|p| p.content.is_some()) {
         return false;
     }
     let mut kinds: Vec<(Placement, String)> = Vec::new();
     let mut changed = false;
-    for p in placements.iter_mut() {
-        if is_plain(p) {
+    for (i, p) in placements.iter_mut().enumerate() {
+        if is_plain(p) && !keep(i) {
             continue;
         }
         let k = kind(p);
@@ -257,6 +265,8 @@ pub fn put(placements: &mut Vec<Placement>, index: usize, to: Placement, nx: u32
                 occ.take(x, y, cells);
                 out[i].x = x;
                 out[i].y = y;
+                // Moved aside, not put there by hand: arranging may move it again.
+                out[i].pinned = false;
             }
             // No room nearby: the contents not put by hand are laid out afresh around it.
             None => {
@@ -356,12 +366,70 @@ pub fn remove_copy(placements: &mut Vec<Placement>, name: &str) -> bool {
 }
 
 /// Gives copy `index` a content of its own, named after the one it leaves ("Parts 2"), so its
-/// settings can differ. Returns the new name.
+/// settings can differ; its caption follows when it had one. Returns the new name.
 pub fn separate(placements: &mut [Placement], index: usize) -> Option<String> {
     let base = placements.get(index)?.content.clone()?;
     let name = unique_name(placements, &base);
-    placements[index].content = Some(name.clone());
+    let p = &mut placements[index];
+    p.content = Some(name.clone());
+    if p.label.is_some() {
+        p.label = Some(name.clone());
+    }
     Some(name)
+}
+
+/// Places the copies `changed` anew after their footprint changed (another holder, another
+/// size), around the contents that stay: each where it stood if it still fits, else at the
+/// nearest free spot; when one finds none, the copies not put by hand are laid out afresh.
+/// Filling bins under them give way. `Err` says how many copies would find no room; nothing
+/// changes then.
+pub fn refit(placements: &mut Vec<Placement>, changed: &[usize], nx: u32, ny: u32) -> Result<(), usize> {
+    let mut occ = Occupancy::new(nx, ny);
+    for (i, p) in placements.iter().enumerate() {
+        if !changed.contains(&i) && p.content.is_some() && occ.free(p.x, p.y, p.cells()) {
+            occ.take(p.x, p.y, p.cells());
+        }
+    }
+    let mut out = placements.clone();
+    let mut missing: usize = 0;
+    for &i in changed {
+        let Some(p) = out.get_mut(i) else { continue };
+        let cells = p.cells();
+        let at = if occ.free(p.x, p.y, cells) { Some((p.x, p.y)) } else { nearest(&occ, cells, (p.x, p.y)) };
+        match at {
+            Some((x, y)) => {
+                occ.take(x, y, cells);
+                (p.x, p.y) = (x, y);
+            }
+            None => missing += 1,
+        }
+    }
+    let mut out = if missing == 0 {
+        out
+    } else {
+        for &i in changed {
+            if let Some(p) = out.get_mut(i) {
+                p.pinned = false;
+            }
+        }
+        arrange(&out, nx, ny).ok_or(missing)?
+    };
+    // Filling bins where a content stands now give way.
+    let mut occ = Occupancy::new(nx, ny);
+    for p in out.iter().filter(|p| p.content.is_some()) {
+        occ.take(p.x, p.y, p.cells());
+    }
+    out.retain(|p| {
+        p.content.is_some() || {
+            let free = occ.free(p.x, p.y, p.cells());
+            if free {
+                occ.take(p.x, p.y, p.cells());
+            }
+            free
+        }
+    });
+    *placements = out;
+    Ok(())
 }
 
 /// The indices of every copy of the contents of `indices` (a bin without a content stands for
@@ -410,13 +478,79 @@ mod tests {
         p[1].label = Some("Screws".into());
         p[2].bin.dividers = [2, 2];
         p[3].bin.dividers = [2, 2];
-        assert!(name_unnamed(&mut p, |p| p.label.clone().unwrap_or_else(|| "Bin".into())));
+        assert!(name_unnamed(&mut p, |p| p.label.clone().unwrap_or_else(|| "Bin".into()), |_| false));
         let names: Vec<Option<&str>> = p.iter().map(|p| p.content.as_deref()).collect();
         assert_eq!(names, [None, Some("Screws"), Some("Bin"), Some("Bin")], "identical ones share one content");
         // Once there are contents, nothing is renamed again.
         p[0].bin.dividers = [3, 1];
-        assert!(!name_unnamed(&mut p, |_| "x".into()));
+        assert!(!name_unnamed(&mut p, |_| "x".into(), |_| true));
         assert_eq!(p[0].content, None);
+    }
+
+    /// Davis's repros: an old wall or surface keeps its plain bins as contents, arranging and
+    /// putting a bin onto them loses none; an old full drawer keeps its plain 3×1 bins.
+    #[test]
+    fn plain_bins_of_old_projects_are_kept() {
+        // A wall: 3 plain trays and a hook holder, the planner fills nothing.
+        let mut wall = vec![bin(0, 0, 2, 1, None), bin(2, 0, 2, 1, None), bin(0, 1, 2, 1, None), bin(2, 1, 1, 1, None)];
+        wall[3].label = Some("Hooks".into());
+        assert!(name_unnamed(&mut wall, |p| p.label.clone().unwrap_or_else(|| "Tray".into()), |_| true));
+        assert!(wall.iter().all(|p| p.content.is_some()));
+        assert_eq!(contents(&wall).iter().map(|c| c.count).sum::<u32>(), 4);
+        let out = arrange(&wall, 4, 3).unwrap();
+        assert_eq!(out.len(), 4, "arranging again keeps every bin");
+        // A surface: the labelled bin dropped onto a plain one; the plain one moves aside.
+        let mut surface =
+            vec![bin(0, 0, 1, 1, None), bin(1, 0, 1, 1, None), bin(2, 0, 1, 1, None), bin(0, 1, 1, 1, None)];
+        surface[0].label = Some("Screws".into());
+        name_unnamed(&mut surface, |p| p.label.clone().unwrap_or_else(|| "Bin".into()), |_| true);
+        let to = Placement { x: 1, y: 0, ..surface[0].clone() };
+        put(&mut surface, 0, to, 3, 2).unwrap();
+        assert_eq!(surface.len(), 4, "4 bins stay 4");
+        validate_cover(3, 2, &surface, Cover::Partial).unwrap();
+        // A full drawer of plain 3×1 bins: arranging keeps their size.
+        let mut drawer = vec![bin(0, 0, 3, 1, None), bin(0, 1, 3, 1, None), bin(0, 2, 3, 1, None)];
+        name_unnamed(&mut drawer, |_| "3×1 bin".into(), |_| true);
+        let out = arrange(&drawer, 3, 3).unwrap();
+        assert!(out.len() == 3 && out.iter().all(|p| p.cells() == [3, 1]), "{out:?}");
+        // Without `keep` they stay the fill, as for a drawer the planner fills exactly.
+        let mut fill = vec![bin(0, 0, 1, 1, None)];
+        assert!(!name_unnamed(&mut fill, |_| "Bin".into(), |_| false));
+    }
+
+    /// A content whose copies grow (another holder) is placed anew: the copies that no longer
+    /// fit where they stood move, none is dropped; with no room at all nothing changes.
+    #[test]
+    fn copies_that_grow_are_placed_anew() {
+        let mut p: Vec<Placement> = (0..4).map(|x| bin(x, 0, 1, 1, Some("Small"))).collect();
+        p.push(bin(0, 1, 4, 1, None));
+        for q in p.iter_mut().take(4) {
+            q.bin.cells = [2, 1];
+        }
+        refit(&mut p, &[0, 1, 2, 3], 4, 2).unwrap();
+        assert_eq!(contents(&p)[0].count, 4, "every copy kept");
+        assert!(p.iter().all(|q| q.content.is_some()), "the filling bin gave way");
+        validate_cover(4, 2, &p, Cover::Partial).unwrap();
+        let before = p.clone();
+        let mut grown = p.clone();
+        for q in &mut grown {
+            q.bin.cells = [3, 1];
+        }
+        assert_eq!(refit(&mut grown, &[0, 1, 2, 3], 4, 2), Err(2), "two of them find no room");
+        let mut same = before.clone();
+        assert!(refit(&mut same, &[], 4, 2).is_ok());
+        assert_eq!(same, before);
+    }
+
+    #[test]
+    fn a_bin_moved_aside_is_not_pinned() {
+        let mut a = bin(0, 0, 1, 1, Some("A"));
+        a.pinned = true;
+        let mut p = vec![a, bin(1, 0, 1, 1, Some("B"))];
+        let to = Placement { x: 0, y: 0, ..p[1].clone() };
+        put(&mut p, 1, to, 2, 2).unwrap();
+        let a = p.iter().find(|q| q.content.as_deref() == Some("A")).unwrap();
+        assert!(!a.pinned, "A was moved aside, not put there by hand");
     }
 
     #[test]
@@ -424,7 +558,7 @@ mod tests {
         let mut p = vec![bin(0, 0, 1, 1, None), bin(1, 0, 1, 1, None)];
         p[0].lid = true;
         p[1].bin.dividers = [2, 1];
-        name_unnamed(&mut p, |_| "Bin".into());
+        name_unnamed(&mut p, |_| "Bin".into(), |_| false);
         assert_eq!((p[0].content.as_deref(), p[1].content.as_deref()), (Some("Bin"), Some("Bin 2")));
     }
 
@@ -599,7 +733,9 @@ mod tests {
     fn a_separated_copy_has_its_own_content() {
         let mut p =
             vec![bin(0, 0, 1, 1, Some("Parts")), bin(1, 0, 1, 1, Some("Parts")), bin(2, 0, 1, 1, Some("Parts 2"))];
+        p[1].label = Some("Parts".into());
         assert_eq!(separate(&mut p, 1).as_deref(), Some("Parts 3"));
+        assert_eq!(p[1].label.as_deref(), Some("Parts 3"), "its caption follows");
         assert_eq!(contents(&p).len(), 3);
         assert_eq!(copies_of(&p, &[0]), [0]);
         p[1].content = Some("Parts".into());

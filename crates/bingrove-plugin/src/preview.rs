@@ -21,10 +21,18 @@ const DIR: &str = "/data/preview";
 /// Previews kept, so coming back to an earlier state needs no new job.
 const KEEP: usize = 6;
 
-/// The key of a plan's preview: a hash over the plan and the profile.
+/// The key of a plan's preview: a hash over the plan and the profile. What only names a bin
+/// (its caption, its content) or keeps it in place when arranging changes no mesh: renaming a
+/// content or ticking "Stays where it is" needs no new preview.
 pub(crate) fn key(plan: &Plan, profile: &Profile) -> String {
+    let mut shapes = plan.clone();
+    for q in &mut shapes.placements {
+        q.placement.label = None;
+        q.placement.content = None;
+        q.placement.pinned = false;
+    }
     let mut h = DefaultHasher::new();
-    serde_json::to_string(plan).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&shapes).unwrap_or_default().hash(&mut h);
     serde_json::to_string(profile).unwrap_or_default().hash(&mut h);
     PREVIEW_SEG.hash(&mut h);
     // What a preview holds: previews made before the plate alone was among their files are
