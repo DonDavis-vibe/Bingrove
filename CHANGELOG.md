@@ -6,6 +6,16 @@ Plugins*. It needs a Meshgrove with the plugin system: 0.9.0 or newer from Bingr
 
 ## Unreleased
 
+- **A new panel in four steps**, Space → Plate → Contents → Print, with *Next* and *Back*:
+  - Forms that line up, one label column, checkboxes one per line, segmented choices.
+  - **Contents**: what goes in, as kinds of bins with a count, whose copies share their
+    settings; start from a mix of sizes or add bins and holders from a gallery. A bin moved by
+    hand stays where it was put (📌), *Arrange again* packs the rest; nothing is dropped.
+    *Lay out automatically* lays requested items (from an AI or a preset) out afresh.
+  - The parts under the 3D view, and the plate alone while the plate is set up.
+  - Projects and panels saved by older Bingroves open with every bin they had: their plain
+    bins become contents too, and the tab they were on opens the matching step.
+
 **Needs Meshgrove 0.9.0** (plugin API 0.2); Meshgrove 0.8 refuses it with "update Meshgrove".
 Bingrove 0.5 keeps running on 0.8.
 

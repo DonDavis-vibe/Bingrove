@@ -58,7 +58,7 @@ a **latch clicks in**, so a part
 does not come along when you pull a tool out upwards. Lift a part firmly to take it out.
 Magnets help. Without hooks the parts hold by magnets alone, and then any bin fits.
 
-How firmly the latch holds and how much play the hook has are set under *Output* (*Latch*,
+How firmly the latch holds and how much play the hook has are set in the *Plate* step (*Latch*,
 *Hook play*); the calibration pieces show what suits your printer.
 
 The plate is screwed on (holes in the middle of the corner cells) or hung on an **IKEA Skadis**
@@ -89,20 +89,27 @@ To build it yourself, see [Development](#development).
 
 The panel has three parts:
 
-- **Left**, three tabs. *Project*: kind (drawer, surface, wall), name, sizes, margins and the
-  plate. *Layout*: how many compartments you want; Bingrove offers the evenest mixes of bin
-  sizes that tile the grid ("10 × 3×1", "5 × 2×2 + 5 × 2×1", …), and one click lays them out.
-  *Output*: printer, print lists, magnet sizes. Below the tabs: the grid's summary, warnings,
-  and the buttons *Lay out automatically*, *Generate + print list* and *Calibration pieces*.
-- **Middle**, the plan as a grid editor. Drag to move, pull an edge to resize, draw new bins on
-  free cells, right-click for a menu. A click on a bin opens its settings below the grid: height,
-  compartments, label shelf, scoop, engraving, holder kind and the holder's own sizes.
+- **Left**, four steps, one after the other with *Next* and *Back*:
+  - *Space*: kind (drawer, surface, wall), name and sizes.
+  - *Plate*: how the grid sits, whether cells may stay free, margins and edge bins, floor,
+    magnets and how parts hold, and the pieces the plate is split into for the printer; the bins
+    are shown faded and stay put.
+  - *Contents*: what goes in, as kinds of bins with a count ("Parts", 4 ×). Start from a mix of
+    bin sizes that tiles the grid ("10 × 3×1", "5 × 2×2 + 5 × 2×1", …) or add bins and holders
+    from the gallery. A row or a bin in the plan opens its settings, which every copy shares:
+    name, count, height, compartments, label shelf, scoop, engraving, holder kind and the
+    holder's own sizes. *Arrange again* packs the copies anew; the ones you moved by hand stay.
+  - *Print*: printer, print lists, where the files go, calibration pieces, and
+    *Generate … pieces → library*.
+- **Middle**, the plan as a grid editor. Drag to move (a bin moved by hand stays where you put
+  it), pull an edge to resize, draw new bins on free cells, right-click for a menu. A click picks
+  one bin; the other copies of its content are marked "copy".
 - **Right**, the 3D preview and the parts list. Round the assembly stands, in blue, the space you
   plan for: the inside of the drawer, the surface with the room above it, the wall with the room
   in front of it. Where the plate or bins stick out it turns red. A
   click on a part shows it on the print bed, with its full name and exact size underneath.
 
-**Generate + print list** writes everything to `Gridfinity/<name>` in the import library and
+**Generate … pieces → library** writes everything to `Gridfinity/<name>` in the import library and
 makes two print lists: `<name> – Teile` (each STL with its quantity) and `<name> – Druckbetten`
 (a 3MF per bed, parts arranged). One click in Meshgrove's history undoes it. The project file
 `*.gridfinity.json` reopens with "Mit Bingrove öffnen" from the gallery. **Choose folder …**
