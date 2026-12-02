@@ -94,6 +94,7 @@ fn wants(items: &[ItemRequest]) -> Vec<Want> {
 }
 
 /// Which cells are taken, `taken[y][x]`.
+#[derive(Clone)]
 pub struct Occupancy {
     pub nx: u32,
     pub ny: u32,
@@ -115,6 +116,14 @@ impl Occupancy {
         for j in y..y + d {
             for i in x..x + w {
                 self.taken[j as usize][i as usize] = true;
+            }
+        }
+    }
+
+    pub fn clear(&mut self, x: u32, y: u32, [w, d]: [u32; 2]) {
+        for j in y..y + d {
+            for i in x..x + w {
+                self.taken[j as usize][i as usize] = false;
             }
         }
     }
@@ -160,7 +169,8 @@ pub fn auto_layout_cover(
         let dividers = if cells == w.cells { w.dividers } else { [w.dividers[1], w.dividers[0]] };
         let bin = BinSpec { cells, units, dividers, ..BinSpec::default() };
         let label = (!w.name.is_empty()).then(|| w.name.clone());
-        placements.push(Placement { holder: w.holder, label, ..Placement::bin(x, y, bin) });
+        // A named item is a content: its copies share their settings in the panel.
+        placements.push(Placement { holder: w.holder, content: label.clone(), label, ..Placement::bin(x, y, bin) });
     }
     if cover == Cover::Exact {
         placements.extend(fill(&mut occ, h));

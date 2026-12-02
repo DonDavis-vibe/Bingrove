@@ -21,12 +21,23 @@ const DIR: &str = "/data/preview";
 /// Previews kept, so coming back to an earlier state needs no new job.
 const KEEP: usize = 6;
 
-/// The key of a plan's preview: a hash over the plan and the profile.
+/// The key of a plan's preview: a hash over the plan and the profile. What only names a bin
+/// (its caption, its content) or keeps it in place when arranging changes no mesh: renaming a
+/// content or ticking "Stays where it is" needs no new preview.
 pub(crate) fn key(plan: &Plan, profile: &Profile) -> String {
+    let mut shapes = plan.clone();
+    for q in &mut shapes.placements {
+        q.placement.label = None;
+        q.placement.content = None;
+        q.placement.pinned = false;
+    }
     let mut h = DefaultHasher::new();
-    serde_json::to_string(plan).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&shapes).unwrap_or_default().hash(&mut h);
     serde_json::to_string(profile).unwrap_or_default().hash(&mut h);
     PREVIEW_SEG.hash(&mut h);
+    // What a preview holds: previews made before the plate alone was among their files are
+    // made again.
+    "with the plate alone".hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
@@ -35,6 +46,11 @@ fn file(key: &str, part: Option<usize>) -> PathBuf {
         Some(i) => format!("{DIR}/{key}-{i}.bin").into(),
         None => format!("{DIR}/{key}.bin").into(),
     }
+}
+
+/// The plate alone, for the plate step.
+fn plate_file(key: &str) -> PathBuf {
+    format!("{DIR}/{key}-plate.bin").into()
 }
 
 /// Whether the preview with `key` is there to read.
@@ -74,6 +90,9 @@ pub(crate) fn compute(project: &DrawerProject, key: &str) -> Result<usize, Plugi
     }
     guest::host::progress(n as f32 / (n + 1) as f32, "Zusammenbau");
     write(&file(key, None), &geom::assemble(&plan, &parts, &meshes))?;
+    // The same without anything placed on it: the plate step's view.
+    let bare = Plan { placements: Vec::new(), ..plan.clone() };
+    write(&plate_file(key), &geom::assemble(&bare, &parts, &meshes))?;
     prune(key);
     Ok(n)
 }
@@ -90,7 +109,16 @@ fn write(path: &Path, m: &TriMesh) -> std::io::Result<()> {
 
 /// The assembly (`None`) or part `part` of the preview with `key`; `None` when it is not there.
 pub(crate) fn read(key: &str, part: Option<usize>) -> Option<MeshData> {
-    let bytes = std::fs::read(file(key, part)).ok()?;
+    read_file(&file(key, part))
+}
+
+/// The plate alone of the preview with `key`.
+pub(crate) fn read_plate(key: &str) -> Option<MeshData> {
+    read_file(&plate_file(key))
+}
+
+fn read_file(path: &Path) -> Option<MeshData> {
+    let bytes = std::fs::read(path).ok()?;
     let (head, rest) = bytes.split_at_checked(8)?;
     let npos = u32::from_le_bytes(head[..4].try_into().ok()?) as usize;
     let nidx = u32::from_le_bytes(head[4..].try_into().ok()?) as usize;

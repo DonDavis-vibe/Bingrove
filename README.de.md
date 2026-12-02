@@ -59,7 +59,7 @@ Kippen, und eine **Raste klickt ein**, damit das Teil nicht mitkommt, wenn du ei
 Herausnehmen hebst du das Teil fest an. Magnete helfen. Ohne Haken halten die Teile nur über
 Magnete, dann passt auch jeder Bin.
 
-Wie fest die Raste hält und wie viel Spiel der Haken hat, stellst du unter *Ausgabe* ein
+Wie fest die Raste hält und wie viel Spiel der Haken hat, stellst du im Schritt *Platte* ein
 (*Raste*, *Hakenspiel*); die Kalibrierteile zeigen, was zu deinem Drucker passt.
 
 Die Platte wird angeschraubt (Löcher in der Mitte der Eckzellen) oder mit gedruckten Haken, die
@@ -87,26 +87,33 @@ Selbst bauen: siehe [Entwicklung](#entwicklung).
 
 ## Das Panel
 
-![Bingroves Panel in Meshgrove: Einstellungen der Schublade, das Raster der Bins, die 3D-Vorschau im blauen Umriss der Schublade und die Teileliste](assets/screenshot-panel.de.png)
+![Bingroves Panel in Meshgrove: Schritt 3 von 4, der Inhalt einer Schublade als Liste, der Plan ihrer Bins mit einem Akkuhalter, die 3D-Vorschau im blauen Umriss der Schublade und die Teile zum Drucken](assets/screenshot-panel.de.png)
 
 Das Panel hat drei Teile:
 
-- **Links** drei Reiter. *Projekt*: Art (Schublade, Fläche, Wand), Name, Maße, Ränder und
-  Platte. *Belegung*: wie viele Fächer du möchtest; Bingrove schlägt die gleichmäßigsten
-  Mischungen von Bin-Größen vor, die das Raster füllen („10 × 3×1“, „5 × 2×2 + 5 × 2×1“ …), ein
-  Klick belegt so. *Ausgabe*: Drucker, Drucklisten, Magnetmaße. Unter den Reitern stehen die
-  Zusammenfassung des Rasters, Warnungen und die Knöpfe *Automatisch belegen* (neu belegen),
-  *Generieren + Druckliste* und *Kalibrierteile*.
-- **Mitte** der Plan als Raster-Editor. Ziehen verschiebt, eine Kante ziehen ändert die Größe,
-  auf freien Zellen ziehst du neue Bins auf, Rechtsklick öffnet ein Menü. Ein Klick auf einen Bin
-  öffnet darunter seine Einstellungen: Höhe, Fächer, Label-Lasche, Griffmulde, Gravur, Halterart
-  und die eigenen Maße des Halters.
+- **Links** vier Schritte, nacheinander mit *Weiter* und *Zurück*:
+  - *Raum*: Art (Schublade, Fläche, Wand), Name und Maße.
+  - *Platte*: wie das Raster sitzt, ob Zellen frei bleiben dürfen, Ränder und Randbins, Boden,
+    Magnete und wie die Teile halten, und die Stücke, in die die Platte für den Drucker geteilt
+    wird; die Bins sind blass zu sehen und bleiben, wo sie sind.
+  - *Inhalt*: was hineinkommt, als Arten von Bins mit Anzahl („Teile“, 4 ×). Du fängst mit einer
+    Mischung von Bin-Größen an, die das Raster füllt („10 × 3×1“, „5 × 2×2 + 5 × 2×1“ …), oder
+    fügst Bins und Halter aus der Galerie hinzu. Eine Zeile oder ein Bin im Plan öffnet seine
+    Einstellungen, die alle Kopien teilen: Name, Anzahl, Höhe, Fächer, Label-Lasche,
+    Griffmulde, Gravur, Halterart und die eigenen Maße des Halters. *Neu anordnen* packt die
+    Kopien neu; die du von Hand verschoben hast, bleiben.
+  - *Drucken*: Drucker, Drucklisten, wohin die Dateien kommen, Kalibrierteile und
+    *… Teile erzeugen → Bibliothek*.
+- **Mitte** der Plan als Raster-Editor. Ziehen verschiebt (ein von Hand verschobener Bin bleibt,
+  wo du ihn hinlegst), eine Kante ziehen ändert die Größe, auf freien Zellen ziehst du neue Bins
+  auf, Rechtsklick öffnet ein Menü. Ein Klick wählt einen Bin; die anderen Kopien seines Inhalts
+  sind mit „Kopie“ markiert.
 - **Rechts** die 3D-Vorschau und die Teileliste. Um den Zusammenbau steht blau der Raum, für den
   du planst: die Schublade innen, die Fläche mit dem Platz darüber, die Wand mit dem Platz davor.
   Wo Platte oder Bins herausragen, wird er rot. Ein Klick auf ein Teil zeigt
   es auf dem Druckbett, darunter seinen vollen Namen und die genauen Maße.
 
-**Generieren + Druckliste** schreibt alles nach `Gridfinity/<Name>` in die Import-Bibliothek und
+**… Teile erzeugen → Bibliothek** schreibt alles nach `Gridfinity/<Name>` in die Import-Bibliothek und
 legt zwei Drucklisten an: `<Name> – Teile` (jede STL mit Stückzahl) und `<Name> – Druckbetten`
 (eine 3MF je Bett, Teile angeordnet). Ein Klick im Verlauf von Meshgrove macht es rückgängig.
 Die Projektdatei `*.gridfinity.json` öffnet sich aus der Galerie mit „Mit Bingrove öffnen“.

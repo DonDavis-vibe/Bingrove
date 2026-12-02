@@ -1487,11 +1487,29 @@ pub struct Placement {
     /// Written on the lid; without it the lid takes the bin's engraving (`label_text`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lid_label: Option<String>,
+    /// The content this bin is a copy of ("Parts", "AA cells"); the copies of one content share
+    /// their settings ([`crate::contents`]). `None`: a bin that only fills the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Put where it is by hand: arranging leaves it there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 impl Placement {
     pub fn bin(x: u32, y: u32, bin: BinSpec) -> Self {
-        Placement { x, y, bin, holder: None, edges: EdgeUse::default(), label: None, lid: false, lid_label: None }
+        Placement {
+            x,
+            y,
+            bin,
+            holder: None,
+            edges: EdgeUse::default(),
+            label: None,
+            lid: false,
+            lid_label: None,
+            content: None,
+            pinned: false,
+        }
     }
 
     /// What its lid says: its own text, else the bin's engraving; `None` when both are empty.

@@ -6,6 +6,7 @@
 //!   "Generieren + Druckliste" runs the export as a job and puts the files into the library.
 //! - Opens `*.gridfinity.json` project files in the panel.
 
+mod gallery;
 mod lang;
 mod panel;
 mod preview;
@@ -25,6 +26,8 @@ use meshgrove_plugin_api::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::lang::{tf, tr};
+
 pub(crate) struct Bingrove;
 
 /// What goes on the print lists.
@@ -33,7 +36,7 @@ pub(crate) struct Bingrove;
 pub(crate) enum ListMode {
     /// One list "<name> – Teile": every STL with its quantity.
     Parts,
-    /// One list "<name> – Druckbetten": the 3MF of every bed.
+    /// One list "<name> – Print beds" ("Druckbetten" in German): the 3MF of every bed.
     Beds,
     /// Both lists.
     #[default]
@@ -147,7 +150,7 @@ impl DrawerArgs {
 
 /// The printer bed, from Meshgrove's printers: the named one, else the main one, else the default.
 pub(crate) fn bed_of(printer: Option<&str>) -> bingrove_core::model::BedSpec {
-    let info = guest::info();
+    let info = crate::host_info();
     let chosen = match printer {
         Some(name) => info.printers.iter().find(|p| p.name.eq_ignore_ascii_case(name)),
         None => info.printers.first(),
@@ -191,7 +194,9 @@ pub(crate) fn generate(
     target: Option<&str>,
 ) -> Result<(Plan, export::ExportReport, Bundle, Value), PluginError> {
     let plan = plan(project).map_err(|e| PluginError::Invalid(e.to_string()))?;
-    let opts = ExportOptions { assembly: false, ..ExportOptions::default() };
+    // Files, folders and lists are named in Meshgrove's language.
+    lang::set(&crate::host_info().language);
+    let opts = ExportOptions { assembly: false, english: !lang::german(), ..ExportOptions::default() };
     let report = export::export(&plan, project, out, opts, &|done, total, what| {
         guest::host::progress(done as f32 / total.max(1) as f32, what);
     })
@@ -220,11 +225,13 @@ fn place(bundle: &mut Bundle, name: &str, target: Option<&str>) {
 }
 
 pub(crate) fn bundle(plan: &Plan, report: &export::ExportReport, lists: ListMode, target: Option<&str>) -> Bundle {
+    lang::set(&crate::host_info().language);
     let name = &plan.name;
     let mut out = Bundle {
         title: format!("Gridfinity {name}"),
-        summary: Some(format!(
-            "{} parts ({} pieces) and {} print beds for a {:.0} x {:.0} mm drawer",
+        summary: Some(tf!(
+            "{} Teile ({} Stück) und {} Druckbetten für eine {:.0} × {:.0} mm große Fläche",
+            "{} parts ({} pieces) and {} print beds for a {:.0} × {:.0} mm space",
             plan.parts.len(),
             plan.part_count(),
             report.beds,
@@ -241,18 +248,26 @@ pub(crate) fn bundle(plan: &Plan, report: &export::ExportReport, lists: ListMode
                 .parts
                 .iter()
                 .find(|p| p.name == f.path)
-                .map(|p| format!("{} x, {:.1} x {:.1} x {:.1} mm", p.quantity, p.size[0], p.size[1], p.size[2])),
-            FileKind::Inlay => Some(format!(
+                .map(|p| format!("{} ×, {:.1} × {:.1} × {:.1} mm", p.quantity, p.size[0], p.size[1], p.size[2])),
+            FileKind::Inlay => Some(tf!(
                 "Schrift zu {}: im Slicer als Teil desselben Objekts laden und in einer zweiten Farbe drucken \
                  (in den Druckbetten schon so angelegt)",
+                "Text of {}: load it in the slicer as a part of the same object and print it in a second colour \
+                 (the print beds have it so already)",
                 f.path.strip_suffix("_schrift.stl").map_or(f.path.clone(), |s| format!("{s}.stl"))
             )),
-            FileKind::Bed => Some("Druckbett, Teile fertig angeordnet".into()),
-            FileKind::Assembly => Some("Zusammenbau zum Anschauen".into()),
-            FileKind::Project => Some("Bingrove-Projekt, in Meshgrove mit Bingrove öffnen".into()),
+            FileKind::Bed => Some(tr("Druckbett, Teile fertig angeordnet", "Print bed, parts laid out").into()),
+            FileKind::Assembly => Some(tr("Zusammenbau zum Anschauen", "The assembly, to look at").into()),
+            FileKind::Project => Some(
+                tr(
+                    "Bingrove-Projekt, in Meshgrove mit Bingrove öffnen",
+                    "Bingrove project, open it with Bingrove in Meshgrove",
+                )
+                .into(),
+            ),
         };
         let tags = match f.kind {
-            FileKind::Bed => vec!["Druckbett".into()],
+            FileKind::Bed => vec![tr("Druckbett", "Print bed").into()],
             _ => vec![],
         };
         out.files.push(BundleFile { path: f.path.clone(), tags, note, ..BundleFile::default() });
@@ -267,14 +282,14 @@ pub(crate) fn bundle(plan: &Plan, report: &export::ExportReport, lists: ListMode
     };
     if lists != ListMode::Beds {
         out.lists.push(BundleList {
-            name: format!("{name} – Teile"),
+            name: format!("{name} – {}", tr("Teile", "Parts")),
             kind: ListKind::Print,
             items: items(FileKind::Part),
         });
     }
     if lists != ListMode::Parts && report.beds > 0 {
         out.lists.push(BundleList {
-            name: format!("{name} – Druckbetten"),
+            name: format!("{name} – {}", tr("Druckbetten", "Print beds")),
             kind: ListKind::Print,
             items: items(FileKind::Bed),
         });
@@ -393,7 +408,7 @@ impl Guest for Bingrove {
     fn call_tool(name: String, args: String) -> Result<ToolOutput, PluginError> {
         match name.as_str() {
             "options" => {
-                let info = guest::info();
+                let info = crate::host_info();
                 let presets: Vec<Value> = Preset::all()
                     .iter()
                     .map(|p| json!({"name": p.name, "description": p.description, "drawer": p.plate.drawer, "cells": p.plate.cells()}))
@@ -458,7 +473,8 @@ impl Guest for Bingrove {
                 let _ = std::fs::remove_dir_all(dir);
                 let (plan, report, _, result) = generate(&p.project, p.lists, dir, None)?;
                 let slug = export::slug(&plan.name);
-                let bytes = export::zip(dir, &plan, &report, &slug).map_err(|e| PluginError::Failed(e.to_string()))?;
+                let bytes = export::zip(dir, &plan, &report, &slug, !lang::german())
+                    .map_err(|e| PluginError::Failed(e.to_string()))?;
                 let path = format!("/out/{slug}.zip");
                 std::fs::write(&path, bytes)?;
                 Ok(guest::json(&json!({"zip": path, "name": format!("{slug}.zip"), "result": result})))
@@ -501,7 +517,8 @@ impl Guest for Bingrove {
     }
 }
 
-/// Writes the calibration pieces below `/out/Kalibrierung` and describes them as a bundle.
+/// Writes the calibration pieces below `/out` and describes them as a bundle, in a folder
+/// "Calibration" ("Kalibrierung" in German).
 pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -> Result<(Bundle, Value), PluginError> {
     let dir = std::path::Path::new("/out");
     let parts = bingrove_core::geom::calibration::parts(profile);
@@ -512,18 +529,20 @@ pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -
         export::save_stl(dir, &part.name, &mesh).map_err(|e| PluginError::Failed(e.to_string()))?;
         files.push(part.name.clone());
     }
-    let list =
-        if name.trim().is_empty() { "Bingrove Kalibrierung".to_string() } else { format!("{name} – Kalibrierung") };
+    lang::set(&crate::host_info().language);
+    let word = tr("Kalibrierung", "Calibration");
+    let list = if name.trim().is_empty() { format!("Bingrove {word}") } else { format!("{name} – {word}") };
     let mut bundle = Bundle {
-        title: "Bingrove Kalibrierung".into(),
-        summary: Some(format!(
+        title: format!("Bingrove {word}"),
+        summary: Some(tf!(
             "Magnetloch-Leiter {:.1}–{:.1} mm und Passungstest mit {} Bins",
+            "Magnet hole ladder {:.1}–{:.1} mm and a fit test with {} bins",
             profile.magnet.d - 0.3,
             profile.magnet.d + 0.3,
             bingrove_core::geom::calibration::FIT_GAPS.len()
         )),
         files: files.iter().map(|f| BundleFile { path: f.clone(), ..BundleFile::default() }).collect(),
-        tags: vec!["Gridfinity".into(), "Bingrove".into(), "Kalibrierung".into()],
+        tags: vec!["Gridfinity".into(), "Bingrove".into(), word.into()],
         lists: vec![BundleList {
             name: list,
             kind: ListKind::Print,
@@ -531,7 +550,7 @@ pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -
         }],
         ..Bundle::default()
     };
-    place(&mut bundle, "Kalibrierung", target);
+    place(&mut bundle, word, target);
     let result = json!({"files": files, "profile": profile});
     Ok((bundle, result))
 }
@@ -540,11 +559,24 @@ pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -
 /// only where the host speaks them.
 const MANIFEST_API: &str = "0.2.0";
 
+/// What Meshgrove tells about itself (language, printers, API). The native tests have no
+/// Meshgrove: they get an English host speaking API 0.3, without printers.
+pub(crate) fn host_info() -> meshgrove_plugin_api::manifest::HostInfo {
+    #[cfg(test)]
+    {
+        meshgrove_plugin_api::manifest::HostInfo { language: "en".into(), api: "0.3.0".into(), ..Default::default() }
+    }
+    #[cfg(not(test))]
+    {
+        guest::info()
+    }
+}
+
 /// Whether Meshgrove lets the panel choose a library folder (`pick_folder`, API 0.3, Meshgrove
 /// 0.12) and puts bundles with a `target` there; older ones would skip the effect and drop the
 /// files into the import library.
 pub(crate) fn host_picks_folders() -> bool {
-    api_picks_folders(&guest::info().api)
+    api_picks_folders(&crate::host_info().api)
 }
 
 /// Whether a host speaking plugin API `api` ("0.3.0") has the folder chooser.
@@ -556,8 +588,9 @@ fn api_picks_folders(api: &str) -> bool {
 
 /// A fresh drawer for the panel.
 pub(crate) fn default_project() -> DrawerProject {
+    lang::set(&crate::host_info().language);
     DrawerProject {
-        drawer: DrawerSpec { name: "Schublade".into(), width: 250.0, depth: 305.0, height: 100.0 },
+        drawer: DrawerSpec { name: tr("Schublade", "Drawer").into(), width: 250.0, depth: 305.0, height: 100.0 },
         bed: bed_of(None),
         ..DrawerProject::default()
     }
