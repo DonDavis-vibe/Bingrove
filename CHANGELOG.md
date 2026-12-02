@@ -4,7 +4,10 @@ Bingrove is a Meshgrove plugin: a release is one `bingrove.wasm`, installed unde
 Plugins*. It needs a Meshgrove with the plugin system: 0.9.0 or newer from Bingrove 0.6 on,
 0.8.0 or newer before.
 
-## Unreleased
+## 0.6.0 – 2026-12-02
+
+**Needs Meshgrove 0.9.0** (plugin API 0.2); Meshgrove 0.8 refuses it with "update Meshgrove".
+Bingrove 0.5 keeps running on 0.8.
 
 - **A new panel in four steps**, Space → Plate → Contents → Print, with *Next* and *Back*:
   - Forms that line up, one label column, checkboxes one per line, segmented choices.
@@ -15,10 +18,6 @@ Plugins*. It needs a Meshgrove with the plugin system: 0.9.0 or newer from Bingr
   - The parts under the 3D view, and the plate alone while the plate is set up.
   - Projects and panels saved by older Bingroves open with every bin they had: their plain
     bins become contents too, and the tab they were on opens the matching step.
-
-**Needs Meshgrove 0.9.0** (plugin API 0.2); Meshgrove 0.8 refuses it with "update Meshgrove".
-Bingrove 0.5 keeps running on 0.8.
-
 - Built against Meshgrove 0.12's plugin interface; the manifest still names API 0.2, so it runs
   on Meshgrove 0.9 and newer, and uses what is newer only where the host has it.
 - Choose where the files go: **Choose folder …** opens Meshgrove's folder chooser (any library,
