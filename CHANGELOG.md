@@ -4,6 +4,19 @@ Bingrove is a Meshgrove plugin: a release is one `bingrove.wasm`, installed unde
 Plugins*. It needs a Meshgrove with the plugin system: 0.9.0 or newer from Bingrove 0.6 on,
 0.8.0 or newer before.
 
+## 0.6.1 – 2026-12-27
+
+- In an English Meshgrove the parts have English names too, in the panel, on disk and in the print
+  lists: `edgebin_2x2_6u_L19.25.stl`, `lid_2x1_click_Cable.stl` with `…_inlay.stl`,
+  `holder_…`, `calibration_…`. The sets of holders bring English titles, engraved as well
+  ("Pliers" instead of "Zangen"); a holder already in a project keeps its title. German names, and
+  the command line's, are the same as before. Generating an older project again in English puts the
+  parts under their new names next to the old files.
+- An empty surface or wall is 0 % used, not "-0 %".
+- In the plan the widths of the side margins are no longer cut off by the bins, and a surface or a
+  wall, which has no margins, no longer says "0.0 mm" round its edge.
+- The warning about an open plate held by the edge bins names the sides in words.
+
 ## 0.6.0 – 2026-12-02
 
 **Needs Meshgrove 0.9.0** (plugin API 0.2); Meshgrove 0.8 refuses it with "update Meshgrove".
