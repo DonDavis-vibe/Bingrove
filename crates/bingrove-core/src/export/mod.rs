@@ -31,8 +31,9 @@ pub struct ExportOptions {
     /// The whole drawer assembled, to look at.
     pub assembly: bool,
     pub project_file: bool,
-    /// Folders, bed and assembly files and the print list in English ("Print beds/…_bed_01.3mf")
-    /// instead of German ("Druckbetten/…_bett_01.3mf").
+    /// Folders, bed, assembly and inlay files and the print list in English
+    /// ("Print beds/…_bed_01.3mf") instead of German ("Druckbetten/…_bett_01.3mf"). The parts are
+    /// called what the plan calls them: [`crate::plan::plan_in`].
     #[serde(default)]
     pub english: bool,
 }
@@ -124,7 +125,7 @@ pub fn export(
     for (i, part) in parts.iter().enumerate() {
         meshes.push(part.mesh()?);
         inlays.push(part.inlay_mesh()?);
-        progress(i + 1, total, &part.name);
+        progress(i + 1, total, &plan.parts[i].name);
     }
     let mut files = Vec::new();
     if opts.stl {
@@ -132,7 +133,7 @@ pub fn export(
             save_stl(out, &entry.name, mesh)?;
             files.push(ExportedFile { path: entry.name.clone(), kind: FileKind::Part, quantity: entry.quantity });
             if let Some(inlay) = inlay {
-                let name = crate::names::inlay(&entry.name);
+                let name = crate::names::inlay(&entry.name, opts.english);
                 save_stl(out, &name, inlay)?;
                 files.push(ExportedFile { path: name, kind: FileKind::Inlay, quantity: 0 });
             }
@@ -176,7 +177,7 @@ pub fn export(
                 let name = format!("{}/{slug}_{}_{beds:02}.3mf", w.beds, w.bed_file);
                 std::fs::write(
                     out.join(&name),
-                    threemf::write(&format!("{} – {} {beds}", plan.name, w.bed), &objects, &items)?,
+                    threemf::write(&format!("{} – {} {beds}", plan.name, w.bed), &objects, &items, opts.english)?,
                 )?;
                 files.push(ExportedFile { path: name, kind: FileKind::Bed, quantity: 1 });
             }
@@ -189,7 +190,10 @@ pub fn export(
         let item = threemf::Item { object: 0, quarter_turns: 0, at: [0.0; 3] };
         let w = words(opts.english);
         let name = format!("{slug}_{}.3mf", w.assembly_file);
-        std::fs::write(out.join(&name), threemf::write(&format!("{} – {}", plan.name, w.assembly), &whole, &[item])?)?;
+        std::fs::write(
+            out.join(&name),
+            threemf::write(&format!("{} – {}", plan.name, w.assembly), &whole, &[item], opts.english)?,
+        )?;
         files.push(ExportedFile { path: name, kind: FileKind::Assembly, quantity: 0 });
     } else if opts.assembly {
         let mut items = Vec::new();
@@ -207,7 +211,10 @@ pub fn export(
         }
         let w = words(opts.english);
         let name = format!("{slug}_{}.3mf", w.assembly_file);
-        std::fs::write(out.join(&name), threemf::write(&format!("{} – {}", plan.name, w.assembly), &objects, &items)?)?;
+        std::fs::write(
+            out.join(&name),
+            threemf::write(&format!("{} – {}", plan.name, w.assembly), &objects, &items, opts.english)?,
+        )?;
         files.push(ExportedFile { path: name, kind: FileKind::Assembly, quantity: 0 });
     }
     if opts.project_file {
@@ -270,7 +277,7 @@ pub fn print_list(plan: &Plan, report: &ExportReport, english: bool) -> String {
                 );
             }
             FileKind::Inlay => {
-                let part = f.path.strip_suffix("_schrift.stl").map(|s| format!("{s}.stl")).unwrap_or_default();
+                let part = crate::names::inlaid(&f.path);
                 let _ = if english {
                     writeln!(x, "        {}  (text of {part}: part of the same object, in a second colour)", f.path)
                 } else {

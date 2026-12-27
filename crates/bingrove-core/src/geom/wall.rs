@@ -301,7 +301,7 @@ pub fn tray(b: &BinSpec, hooks: bool, p: &Profile) -> Part {
                 super::text::engrave_front(solid, text, [w / 2.0, 0.0, WALL + (wall_top - WALL) / 2.0], height, 0.5);
         }
     }
-    Part::new(crate::names::wall_bin(b, hooks), solid)
+    Part::new(crate::names::wall_bin(b, hooks, false), solid)
 }
 
 /// A block of one cell with the hook's keyhole cut for `gap`, to find the gap that hangs well:
@@ -376,7 +376,7 @@ pub fn holder(h: &HolderSpec, hooks: bool, magnets: MagnetMode, p: &Profile) -> 
         HolderSpec::WallQuivers(s) => wall_quivers(s, units, hooks, magnets, p),
         other => panic!("not a wall holder: {other:?}"),
     };
-    Part::new(crate::names::wall_holder(h, hooks), solid)
+    Part::new(crate::names::wall_holder(h, hooks, false), solid)
 }
 
 fn title(t: &Option<String>) -> Option<&str> {

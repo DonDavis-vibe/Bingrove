@@ -1089,77 +1089,105 @@ impl HolderSpec {
         }
     }
 
-    /// For file names.
-    pub fn slug(&self) -> String {
+    /// The text engraved on it as a whole: a title, or the label of rings. `None` for a kind
+    /// that carries none.
+    pub fn title_mut(&mut self) -> Option<&mut Option<String>> {
+        match self {
+            HolderSpec::Row(h) => Some(&mut h.title),
+            HolderSpec::Cradles(h) => Some(&mut h.title),
+            HolderSpec::VSlots(h) => Some(&mut h.title),
+            HolderSpec::Rings(h) => Some(&mut h.label),
+            HolderSpec::WallHoles(h) => Some(&mut h.title),
+            HolderSpec::WallCradles(h) => Some(&mut h.title),
+            HolderSpec::WallVSlots(h) => Some(&mut h.title),
+            HolderSpec::WallHooks(h) => Some(&mut h.title),
+            HolderSpec::WallQuivers(h) => Some(&mut h.title),
+            HolderSpec::Tape(_) | HolderSpec::Holes(_) | HolderSpec::Bits(_) => None,
+            HolderSpec::Troughs(_) | HolderSpec::Slots(_) => None,
+        }
+    }
+
+    /// For file names, in German or `english`.
+    pub fn slug(&self, english: bool) -> String {
+        let w = |de: &'static str, en: &'static str| if english { en } else { de };
         match self {
             HolderSpec::Tape(_) => "tape".into(),
             HolderSpec::Holes(h) => {
                 let shape = match h.shape {
                     HoleShape::Round => "",
                     HoleShape::Hex => "_hex",
-                    HoleShape::Square => "_eckig",
+                    HoleShape::Square => w("_eckig", "_square"),
                 };
                 match h.item {
-                    RoundItem::Custom { .. } => format!("loch_{}{shape}", h.item.slug()),
-                    _ => format!("akku_{}", h.item.slug()),
+                    RoundItem::Custom { .. } => format!("{}_{}{shape}", w("loch", "hole"), h.item.slug()),
+                    _ => format!("{}_{}", w("akku", "battery"), h.item.slug()),
                 }
             }
             HolderSpec::Bits(_) => "bits".into(),
             HolderSpec::Troughs(t) => match t.handle {
-                Some(_) => format!("schraubendreher_d{}", crate::names::mm(t.diameter)),
-                None => format!("liegend_d{}", crate::names::mm(t.diameter)),
+                Some(_) => format!("{}_d{}", w("schraubendreher", "screwdriver"), crate::names::mm(t.diameter)),
+                None => format!("{}_d{}", w("liegend", "lying"), crate::names::mm(t.diameter)),
             },
             HolderSpec::Row(r) => {
                 let title = r.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what = title.unwrap_or_else(|| format!("{}loch", r.hole_count()));
-                let pegs = r.pegs.map(|d| format!("_stecker{}", d.slug())).unwrap_or_default();
-                let tilt = if r.tilt > 0.0 { "_schraeg" } else { "" };
-                format!("reihe_{what}{pegs}{tilt}{}", if r.stepped { "_gestuft" } else { "" })
+                let what = title.unwrap_or_else(|| format!("{}{}", r.hole_count(), w("loch", "holes")));
+                let pegs = r.pegs.map(|d| format!("{}{}", w("_stecker", "_pegs"), d.slug())).unwrap_or_default();
+                let tilt = if r.tilt > 0.0 { w("_schraeg", "_tilted") } else { "" };
+                format!(
+                    "{}_{what}{pegs}{tilt}{}",
+                    w("reihe", "row"),
+                    if r.stepped { w("_gestuft", "_stepped") } else { "" }
+                )
             }
-            HolderSpec::Slots(s) => format!("schlitze_{}", crate::names::mm(s.width)),
+            HolderSpec::Slots(s) => format!("{}_{}", w("schlitze", "slots"), crate::names::mm(s.width)),
             HolderSpec::Cradles(c) => {
                 let title = c.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
                 let what = title.unwrap_or_else(|| format!("{}", c.slots.len()));
-                format!("wiegen_{what}{}", if c.stepped { "_gestuft" } else { "" })
+                format!("{}_{what}{}", w("wiegen", "cradles"), if c.stepped { w("_gestuft", "_stepped") } else { "" })
             }
             HolderSpec::VSlots(v) => {
                 let title = v.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
                 let what = title.unwrap_or_else(|| format!("{}", v.slots.len()));
-                format!("vschlitze_{what}{}", if v.ramp { "_rampe" } else { "" })
+                format!("{}_{what}{}", w("vschlitze", "vslots"), if v.ramp { w("_rampe", "_ramp") } else { "" })
             }
-            HolderSpec::Rings(r) => format!("ringe_d{}", crate::names::mm(r.d)),
-            HolderSpec::WallHoles(w) => {
-                let title = w.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what = title.unwrap_or_else(|| format!("d{}", crate::names::mm(w.d)));
-                let shape = match w.shape {
+            HolderSpec::Rings(r) => format!("{}_d{}", w("ringe", "rings"), crate::names::mm(r.d)),
+            HolderSpec::WallHoles(h) => {
+                let title = h.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
+                let what = title.unwrap_or_else(|| format!("d{}", crate::names::mm(h.d)));
+                let shape = match h.shape {
                     HoleShape::Round => "",
                     HoleShape::Hex => "_hex",
-                    HoleShape::Square => "_eckig",
+                    HoleShape::Square => w("_eckig", "_square"),
                 };
-                let tilt = if w.tilt > 0.0 { "_schraeg" } else { "" };
-                let through = if w.through { "_durch" } else { "" };
-                format!("loecher_{what}{shape}_{}x{}{tilt}{through}", w.count[0], w.count[1])
+                let tilt = if h.tilt > 0.0 { w("_schraeg", "_tilted") } else { "" };
+                let through = if h.through { w("_durch", "_through") } else { "" };
+                format!("{}_{what}{shape}_{}x{}{tilt}{through}", w("loecher", "holes"), h.count[0], h.count[1])
             }
-            HolderSpec::WallCradles(w) => {
-                let title = w.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what = title.unwrap_or_else(|| format!("{}", w.slots.len()));
-                format!("wiegen_{what}{}", if w.stepped { "_gestuft" } else { "" })
+            HolderSpec::WallCradles(h) => {
+                let title = h.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
+                let what = title.unwrap_or_else(|| format!("{}", h.slots.len()));
+                format!("{}_{what}{}", w("wiegen", "cradles"), if h.stepped { w("_gestuft", "_stepped") } else { "" })
             }
-            HolderSpec::WallVSlots(w) => {
-                let title = w.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what = title.unwrap_or_else(|| format!("{}", w.slots.len()));
-                format!("vschlitze_{what}{}", if w.closed_front { "_zu" } else { "" })
+            HolderSpec::WallVSlots(h) => {
+                let title = h.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
+                let what = title.unwrap_or_else(|| format!("{}", h.slots.len()));
+                format!("{}_{what}{}", w("vschlitze", "vslots"), if h.closed_front { w("_zu", "_closed") } else { "" })
             }
-            HolderSpec::WallHooks(w) => {
-                let title = w.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what =
-                    title.unwrap_or_else(|| if w.saddle { "buegel".into() } else { format!("{}", w.arms.max(1)) });
-                format!("haken_{what}_{}", crate::names::mm(w.reach))
+            HolderSpec::WallHooks(h) => {
+                let title = h.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
+                let what = title.unwrap_or_else(|| {
+                    if h.saddle { w("buegel", "bracket").into() } else { format!("{}", h.arms.max(1)) }
+                });
+                format!("{}_{what}_{}", w("haken", "hooks"), crate::names::mm(h.reach))
             }
-            HolderSpec::WallQuivers(w) => {
-                let title = w.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
-                let what = title.unwrap_or_else(|| format!("{}", w.tubes.len()));
-                format!("koecher_{what}{}", if w.open_bottom { "_durch" } else { "" })
+            HolderSpec::WallQuivers(h) => {
+                let title = h.title.as_deref().map(crate::names::slug).filter(|s| !s.is_empty());
+                let what = title.unwrap_or_else(|| format!("{}", h.tubes.len()));
+                format!(
+                    "{}_{what}{}",
+                    w("koecher", "quivers"),
+                    if h.open_bottom { w("_durch", "_through") } else { "" }
+                )
             }
         }
     }

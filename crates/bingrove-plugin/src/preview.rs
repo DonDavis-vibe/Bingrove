@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 use bingrove_core::geom;
 use bingrove_core::mesh::TriMesh;
 use bingrove_core::model::DrawerProject;
-use bingrove_core::plan::{PartSpec, Plan, plan};
+use bingrove_core::plan::{PartSpec, Plan};
 use bingrove_core::profile::Profile;
 use meshgrove_plugin_api::MeshData;
 use meshgrove_plugin_api::guest::{self, PluginError};
+
+use crate::lang::{self, tr};
 
 /// Circle segments for previews: fast, still round enough to look right.
 const PREVIEW_SEG: u32 = 24;
@@ -60,12 +62,13 @@ pub(crate) fn ready(key: &str) -> bool {
 
 /// The job: every part's mesh and the assembly, written for the panel. Returns the part count.
 pub(crate) fn compute(project: &DrawerProject, key: &str) -> Result<usize, PluginError> {
-    let plan = plan(project).map_err(|e| PluginError::Invalid(e.to_string()))?;
+    lang::set(&crate::host_info().language);
+    let plan = crate::plan(project).map_err(|e| PluginError::Invalid(e.to_string()))?;
     let profile = Profile { seg: PREVIEW_SEG, ..project.profile.clone() };
     std::fs::create_dir_all(DIR)?;
     let n = plan.parts.len();
     // The plate once for all its pieces, the bins one by one so the progress bar moves.
-    guest::host::progress(0.0, "Baseplate");
+    guest::host::progress(0.0, tr("Platte", "Baseplate"));
     let mut plates =
         geom::baseplate::pieces_of(&plan.grid, &plan.claims, &plan.pieces, plan.plate, &profile).into_iter();
     let mut parts = Vec::with_capacity(n);
@@ -88,7 +91,7 @@ pub(crate) fn compute(project: &DrawerProject, key: &str) -> Result<usize, Plugi
         parts.push(part);
         meshes.push(mesh);
     }
-    guest::host::progress(n as f32 / (n + 1) as f32, "Zusammenbau");
+    guest::host::progress(n as f32 / (n + 1) as f32, tr("Zusammenbau", "Assembly"));
     write(&file(key, None), &geom::assemble(&plan, &parts, &meshes))?;
     // The same without anything placed on it: the plate step's view.
     let bare = Plan { placements: Vec::new(), ..plan.clone() };

@@ -1,7 +1,7 @@
 //! The gallery that contents are added from: tiles with a picture and a caption (both
 //! languages drawn into the picture), each standing for a few kinds of bin or holder.
 
-use bingrove_core::catalog::{catalog, sets};
+use bingrove_core::catalog::{self, catalog, sets};
 use bingrove_core::model::{BinSpec, HolderSpec, Placement, Side};
 
 use crate::lang::{self, tr};
@@ -270,7 +270,7 @@ pub(crate) fn template(tile: &str, choice: &str, cells: [u32; 2], units: u32, na
     if !is_bin(tile) {
         match choice.strip_prefix("set:") {
             Some(set) => {
-                if let Some(s) = sets().into_iter().find(|s| s.id == set) {
+                if let Some(s) = catalog::set(set, lang::english()) {
                     p.holder = Some(s.holder);
                     crate::panel::refresh_holder(&mut p);
                 }

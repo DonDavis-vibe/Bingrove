@@ -325,5 +325,5 @@ pub fn holder(h: &HolderSpec, p: &Profile) -> Part {
             solid = super::text::engrave_front(solid, text, [w / 2.0, 0.0, z], height, 0.5);
         }
     }
-    Part::new(crate::names::holder(h), union(vec![solid]))
+    Part::new(crate::names::holder(h, false), union(vec![solid]))
 }

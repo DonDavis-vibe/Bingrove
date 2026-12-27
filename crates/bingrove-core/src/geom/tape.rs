@@ -35,5 +35,5 @@ pub fn tape(t: &TapeSpec, p: &Profile) -> Part {
             parts.push(translate(&post, [x, y, FLOOR_Z - 0.01]));
         }
     }
-    Part::new(crate::names::tape(t), translate(&union(parts), [w / 2.0, d / 2.0, 0.0]))
+    Part::new(crate::names::tape(t, false), translate(&union(parts), [w / 2.0, d / 2.0, 0.0]))
 }

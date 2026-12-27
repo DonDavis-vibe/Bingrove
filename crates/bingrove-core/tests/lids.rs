@@ -146,10 +146,10 @@ fn a_zip_holds_every_file_under_one_folder_and_a_print_list() {
 }
 
 #[test]
-fn in_english_the_beds_the_assembly_and_the_print_list_are_named_in_english() {
+fn in_english_the_parts_the_beds_the_assembly_and_the_print_list_are_named_in_english() {
     use bingrove_core::export::zip;
     let project = project(vec![lidded(0, 0, None, Some("Kabel")), lidded(0, 1, None, None)]);
-    let plan = plan(&project).unwrap();
+    let plan = bingrove_core::plan::plan_in(&project, true).unwrap();
     let out = std::env::temp_dir().join(format!("bingrove-zip-en-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let opts = ExportOptions { english: true, assembly: true, ..ExportOptions::default() };
@@ -158,7 +158,13 @@ fn in_english_the_beds_the_assembly_and_the_print_list_are_named_in_english() {
     assert!(paths.contains(&"Print beds/ablage_bed_01.3mf"), "{paths:?}");
     assert!(paths.iter().any(|p| p.ends_with("_assembly.3mf")), "{paths:?}");
     assert!(
-        !paths.iter().any(|p| p.contains("Druckbetten") || p.contains("bett") || p.contains("zusammenbau")),
+        paths.contains(&"lid_2x1_click_Kabel.stl") && paths.contains(&"lid_2x1_click_Kabel_inlay.stl"),
+        "{paths:?}"
+    );
+    assert!(
+        !paths
+            .iter()
+            .any(|p| ["Druckbetten", "bett", "zusammenbau", "deckel", "schrift"].iter().any(|w| p.contains(w))),
         "{paths:?}"
     );
     let bytes = zip(&out, &plan, &report, "ablage", true).unwrap();
@@ -166,6 +172,6 @@ fn in_english_the_beds_the_assembly_and_the_print_list_are_named_in_english() {
     let mut list = String::new();
     archive.by_name("ablage/print-list.txt").unwrap().read_to_string(&mut list).unwrap();
     assert!(list.contains(&format!("({} pieces to print)", plan.part_count())), "{list}");
-    assert!(list.contains("Print beds (") && list.contains("text of deckel_2x1_klick_Kabel.stl"), "{list}");
+    assert!(list.contains("Print beds (") && list.contains("text of lid_2x1_click_Kabel.stl"), "{list}");
     let _ = std::fs::remove_dir_all(&out);
 }

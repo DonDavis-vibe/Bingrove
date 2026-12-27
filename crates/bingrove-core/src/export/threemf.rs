@@ -38,14 +38,16 @@ pub struct Object<'a> {
 }
 
 /// What a part and its inlay are called in the slicer.
-pub const BODY_PART: &str = "Körper";
-pub const INLAY_PART: &str = "Schrift";
+fn part_names(english: bool) -> [&'static str; 2] {
+    if english { ["Body", "Text"] } else { ["Körper", "Schrift"] }
+}
 
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn model_xml(title: &str, objects: &[Object], items: &[Item]) -> String {
+fn model_xml(title: &str, objects: &[Object], items: &[Item], english: bool) -> String {
+    let [body_part, inlay_part] = part_names(english);
     let mut x =
         String::with_capacity(objects.iter().map(|o| o.mesh.positions.len() * 60 + o.mesh.indices.len() * 15).sum());
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -63,8 +65,8 @@ fn model_xml(title: &str, objects: &[Object], items: &[Item]) -> String {
             Some(inlay) => {
                 let (body, fill) = (next, next + 1);
                 next += 2;
-                mesh_object(&mut x, body, &format!("{} – {BODY_PART}", o.name), o.mesh);
-                mesh_object(&mut x, fill, &format!("{} – {INLAY_PART}", o.name), inlay);
+                mesh_object(&mut x, body, &format!("{} – {body_part}", o.name), o.mesh);
+                mesh_object(&mut x, fill, &format!("{} – {inlay_part}", o.name), inlay);
                 let _ = writeln!(
                     x,
                     "  <object id=\"{}\" type=\"model\" name=\"{}\">\n   <components>\n    \
@@ -110,7 +112,8 @@ fn mesh_object(x: &mut String, id: usize, name: &str, mesh: &TriMesh) {
 
 /// The parts of the objects with an inlay, for Orca-like slicers: object ids are the build
 /// items' objects, part ids the component objects, extruders count from 1. `None` without any.
-fn model_settings(objects: &[Object], items: &[Item]) -> Option<String> {
+fn model_settings(objects: &[Object], items: &[Item], english: bool) -> Option<String> {
+    let [body_part, inlay_part] = part_names(english);
     let used = |i: usize| items.iter().any(|it| it.object == i);
     let mut x = String::new();
     let mut next = objects.len() + 1;
@@ -119,7 +122,7 @@ fn model_settings(objects: &[Object], items: &[Item]) -> Option<String> {
         next += 2;
         let _ = writeln!(x, " <object id=\"{}\">\n  <metadata key=\"name\" value=\"{}\"/>", i + 1, escape(o.name));
         x.push_str("  <metadata key=\"extruder\" value=\"1\"/>\n");
-        for (id, name, extruder) in [(body, BODY_PART, 1), (fill, INLAY_PART, 2)] {
+        for (id, name, extruder) in [(body, body_part, 1), (fill, inlay_part, 2)] {
             let _ = writeln!(
                 x,
                 "  <part id=\"{id}\" subtype=\"normal_part\">\n   <metadata key=\"name\" value=\"{name}\"/>\n   \
@@ -131,16 +134,16 @@ fn model_settings(objects: &[Object], items: &[Item]) -> Option<String> {
     (!x.is_empty()).then(|| format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>\n{x}</config>\n"))
 }
 
-/// The bytes of a 3MF package.
-pub fn write(title: &str, objects: &[Object], items: &[Item]) -> std::io::Result<Vec<u8>> {
+/// The bytes of a 3MF package; an inlay and its part are named in German or `english`.
+pub fn write(title: &str, objects: &[Object], items: &[Item], english: bool) -> std::io::Result<Vec<u8>> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut entries = vec![
         ("[Content_Types].xml", CONTENT_TYPES.to_string()),
         ("_rels/.rels", RELS.to_string()),
-        ("3D/3dmodel.model", model_xml(title, objects, items)),
+        ("3D/3dmodel.model", model_xml(title, objects, items, english)),
     ];
-    if let Some(settings) = model_settings(objects, items) {
+    if let Some(settings) = model_settings(objects, items, english) {
         entries.push(("Metadata/model_settings.config", settings));
     }
     for (name, body) in entries {
@@ -173,6 +176,7 @@ mod tests {
             "Test & Co",
             &[Object { name: "tetra", mesh: &mesh, inlay: None }],
             &[Item { object: 0, quarter_turns: 0, at: [0.0; 3] }],
+            false,
         )
         .unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -193,7 +197,7 @@ mod tests {
             [Object { name: "bin", mesh: &plain, inlay: None }, Object { name: "lid", mesh: &lid, inlay: Some(&text) }];
         let items =
             [Item { object: 0, quarter_turns: 0, at: [0.0; 3] }, Item { object: 1, quarter_turns: 0, at: [0.0; 3] }];
-        let bytes = write("Bed", &objects, &items).unwrap();
+        let bytes = write("Bed", &objects, &items, false).unwrap();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let read = |zip: &mut zip::ZipArchive<_>, name: &str| {
             let mut s = String::new();

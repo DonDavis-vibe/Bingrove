@@ -16,6 +16,11 @@ pub(crate) fn german() -> bool {
     GERMAN.get()
 }
 
+/// Whether files and parts get English names: in every language but German.
+pub(crate) fn english() -> bool {
+    !german()
+}
+
 /// The text for the current language.
 pub(crate) fn tr<'a>(de: &'a str, en: &'a str) -> &'a str {
     if german() { de } else { en }

@@ -40,7 +40,7 @@ impl Part {
 
     /// The mesh of the inlay, if the part has one.
     pub fn inlay_mesh(&self) -> Result<Option<TriMesh>, GeomError> {
-        self.inlay.as_ref().map(|s| kernel::finish(s, &crate::names::inlay(&self.name))).transpose()
+        self.inlay.as_ref().map(|s| kernel::finish(s, &crate::names::inlay(&self.name, false))).transpose()
     }
 }
 

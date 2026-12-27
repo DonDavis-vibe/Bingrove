@@ -1,51 +1,62 @@
-//! File names of the parts, German and ASCII like the original script, so existing print lists
-//! and folders keep their names.
+//! File names of the parts, ASCII. German like the original script, so existing print lists and
+//! folders keep their names; English (`english`) for a Meshgrove that speaks English.
 
 use crate::model::{
     BinSpec, DividerMode, EdgeMode, HolderSpec, LidSpec, MagnetMode, PlateBuild, PlateFloor, PlateStyle, Side, TapeSpec,
 };
 
-pub fn baseplate(row: usize, col: usize, cells: [u32; 2], build: PlateBuild) -> String {
+/// The word for the language: both stand side by side where they are used.
+fn word(english: bool, de: &'static str, en: &'static str) -> &'static str {
+    if english { en } else { de }
+}
+
+/// A side's initial: links, rechts, vorne, hinten, or left, right, front, back.
+fn initial(side: Side, english: bool) -> char {
+    if english { ['L', 'R', 'F', 'B'][side as usize] } else { side.letter() }
+}
+
+pub fn baseplate(row: usize, col: usize, cells: [u32; 2], build: PlateBuild, english: bool) -> String {
     let col = char::from(b'A' + col as u8);
     if build.wall {
-        return wall_plate(format!("wandplatte_{}{col}_{}x{}", row + 1, cells[0], cells[1]), build);
+        let kind = word(english, "wandplatte", "wallplate");
+        return wall_plate(format!("{kind}_{}{col}_{}x{}", row + 1, cells[0], cells[1]), build, english);
     }
     let mut name = format!("baseplate_{}{col}_{}x{}", row + 1, cells[0], cells[1]);
     match build.floor {
         PlateFloor::Open => {}
-        PlateFloor::Solid => name += "_boden",
-        PlateFloor::Magnets => name += "_magnete",
+        PlateFloor::Solid => name += word(english, "_boden", "_floor"),
+        PlateFloor::Magnets => name += word(english, "_magnete", "_magnets"),
     }
     if build.floor != PlateFloor::Open {
         if build.style == PlateStyle::Full {
-            name += "_voll";
+            name += word(english, "_voll", "_full");
         }
         if build.magnets_below {
-            name += "_magnete_unten";
+            name += word(english, "_magnete_unten", "_magnets_below");
         }
         if build.mount.screws {
-            name += "_schrauben";
+            name += word(english, "_schrauben", "_screws");
         }
         if build.mount.connectors {
-            name += "_verbinder";
+            name += word(english, "_verbinder", "_connectors");
         }
     }
     name + ".stl"
 }
 
 /// A wall plate is always full; what tells them apart is the hooks, magnets and mounting.
-fn wall_plate(mut name: String, build: PlateBuild) -> String {
+fn wall_plate(mut name: String, build: PlateBuild, english: bool) -> String {
     if build.floor == PlateFloor::Magnets {
-        name += "_magnete";
+        name += word(english, "_magnete", "_magnets");
     }
     if build.hooks {
-        name += "_haken";
+        name += word(english, "_haken", "_hooks");
     }
     if build.mount.screws {
-        name += "_schrauben";
+        name += word(english, "_schrauben", "_screws");
     }
     if build.mount.connectors {
-        name += "_verbinder";
+        name += word(english, "_verbinder", "_connectors");
     }
     if build.mount.skadis {
         name += "_skadis";
@@ -53,56 +64,50 @@ fn wall_plate(mut name: String, build: PlateBuild) -> String {
     name + ".stl"
 }
 
-/// A bin hanging on a wall plate: compartments, open front, text, magnets; `_ohne_haken` when
-/// it has no keyholes (a plate without hooks).
-pub fn wall_bin(b: &BinSpec, hooks: bool) -> String {
+/// A bin hanging on a wall plate: compartments, open front, text, magnets; `_ohne_haken`
+/// (`_no_hooks`) when it has no keyholes (a plate without hooks).
+pub fn wall_bin(b: &BinSpec, hooks: bool, english: bool) -> String {
     let [gx, gy] = b.cells;
-    let kind = if b.hopper { "wandschuette" } else { "wandbin" };
+    let kind = if b.hopper { word(english, "wandschuette", "wallhopper") } else { word(english, "wandbin", "wallbin") };
     let mut name = format!("{kind}_{gx}x{gy}_{}u", b.units);
-    if b.dividers != [1, 1] {
-        name += &format!("_{}x{}fach", b.dividers[0], b.dividers[1]);
-    }
+    name += &compartments(b, english);
     if b.open_front && !b.hopper {
-        name += "_offen";
+        name += word(english, "_offen", "_open");
     }
     if let Some(text) = b.label_text.as_deref().map(slug).filter(|s| !s.is_empty()) {
         name += &format!("_{text}");
     }
-    match b.magnets {
-        MagnetMode::None => {}
-        MagnetMode::All => name += "_magnete",
-        MagnetMode::Corners if gx * gy == 1 => name += "_magnete",
-        MagnetMode::Corners => name += "_magnete_ecken",
-    }
+    name += magnets(b, english);
     if !hooks {
-        name += "_ohne_haken";
+        name += word(english, "_ohne_haken", "_no_hooks");
     }
     name + ".stl"
 }
 
-pub fn bin(b: &BinSpec) -> String {
+pub fn bin(b: &BinSpec, english: bool) -> String {
     let [gx, gy] = b.cells;
     let name = format!("bin_{gx}x{gy}_{}u", b.units);
-    with_options(name, b)
+    with_options(name, b, english)
 }
 
-/// A bin reaching into the margins: `randbin_` and the extent per side, e.g. `_L19.25`.
-pub fn edge_bin(b: &BinSpec, extents: [f64; 4], mode: EdgeMode) -> String {
+/// A bin reaching into the margins: `randbin_` (`edgebin_`) and the extent per side, e.g.
+/// `_L19.25`.
+pub fn edge_bin(b: &BinSpec, extents: [f64; 4], mode: EdgeMode, english: bool) -> String {
     if extents.iter().all(|&e| e == 0.0) {
-        return bin(b);
+        return bin(b, english);
     }
     let [gx, gy] = b.cells;
-    let mut name = format!("randbin_{gx}x{gy}_{}u", b.units);
+    let mut name = format!("{}_{gx}x{gy}_{}u", word(english, "randbin", "edgebin"), b.units);
     for s in Side::ALL {
         let e = extents[s as usize];
         if e > 0.0 {
-            name += &format!("_{}{}", s.letter(), mm(e));
+            name += &format!("_{}{}", initial(s, english), mm(e));
         }
     }
     if mode == EdgeMode::Resting {
-        name += "_aufliegend";
+        name += word(english, "_aufliegend", "_resting");
     }
-    with_options(name, b)
+    with_options(name, b, english)
 }
 
 /// Millimetres without trailing zeros: 19.25, 19.5, 19.
@@ -138,88 +143,115 @@ pub fn slug(text: &str) -> String {
     out.chars().take(24).collect::<String>().trim_end_matches('_').to_string()
 }
 
-fn with_options(mut name: String, b: &BinSpec) -> String {
-    let [gx, gy] = b.cells;
-    if b.dividers != [1, 1] {
-        name += &format!("_{}x{}fach", b.dividers[0], b.dividers[1]);
-    }
+fn with_options(mut name: String, b: &BinSpec, english: bool) -> String {
+    name += &compartments(b, english);
     if b.divider_mode == DividerMode::Grid {
-        name += "_rasterfach";
+        name += word(english, "_rasterfach", "_grid");
     }
     if b.label_tab {
         name += "_label";
         if b.label_side != Side::Back {
-            name.push(b.label_side.letter());
+            name.push(initial(b.label_side, english));
         }
     }
     if b.scoop > 0 {
-        name += &format!("_mulde{}", b.scoop);
+        name += &format!("{}{}", word(english, "_mulde", "_scoop"), b.scoop);
         let sides = b.scoops();
         if sides != [Side::Front] {
-            name.extend(sides.iter().map(|s| s.letter()));
+            name.extend(sides.iter().map(|&s| initial(s, english)));
         }
     }
     if b.open_front {
-        name += "_offen";
+        name += word(english, "_offen", "_open");
     }
     if b.finger_cutouts && b.dividers != [1, 1] {
-        name += "_finger";
+        name += word(english, "_finger", "_notches");
     }
     if let Some(w) = &b.window {
-        name += &format!("_fenster{}", mm(w.width));
+        name += &format!("{}{}", word(english, "_fenster", "_window"), mm(w.width));
     }
     if !b.cutouts.is_empty() {
-        name += &format!("_{}ausschnitt", b.cutouts.len());
+        name += &format!("_{}{}", b.cutouts.len(), word(english, "ausschnitt", "cutout"));
     }
     if let Some(text) = b.label_text.as_deref().map(slug).filter(|s| !s.is_empty()) {
         name += &format!("_{text}");
     }
     if !b.lip {
-        name += "_ohne_rand";
+        name += word(english, "_ohne_rand", "_no_lip");
     }
-    // A 1x1 bin has only corner holes, so "corners" and "all" are the same part there.
-    match b.magnets {
-        MagnetMode::None => {}
-        MagnetMode::All => name += "_magnete",
-        MagnetMode::Corners if gx * gy == 1 => name += "_magnete",
-        MagnetMode::Corners => name += "_magnete_ecken",
-    }
+    name += magnets(b, english);
     name + ".stl"
 }
 
-pub fn lid(l: &LidSpec) -> String {
+fn compartments(b: &BinSpec, english: bool) -> String {
+    match b.dividers {
+        [1, 1] => String::new(),
+        [x, y] => format!("_{x}x{y}{}", word(english, "fach", "split")),
+    }
+}
+
+/// A 1x1 bin has only corner holes, so "corners" and "all" are the same part there.
+fn magnets(b: &BinSpec, english: bool) -> &'static str {
+    match b.magnets {
+        MagnetMode::None => "",
+        MagnetMode::Corners if b.cells != [1, 1] => word(english, "_magnete_ecken", "_magnets_corners"),
+        MagnetMode::All | MagnetMode::Corners => word(english, "_magnete", "_magnets"),
+    }
+}
+
+pub fn lid(l: &LidSpec, english: bool) -> String {
     let [gx, gy] = l.cells;
     let text = l.label.as_deref().map(slug).filter(|s| !s.is_empty()).map(|s| format!("_{s}")).unwrap_or_default();
-    format!("deckel_{gx}x{gy}{}{text}.stl", if l.clicks { "_klick" } else { "" })
+    let clicks = if l.clicks { word(english, "_klick", "_click") } else { "" };
+    format!("{}_{gx}x{gy}{clicks}{text}.stl", word(english, "deckel", "lid"))
 }
 
-/// The file of the body that fills a part's engraving: `<part>_schrift.stl`.
-pub fn inlay(part: &str) -> String {
-    format!("{}_schrift.stl", part.strip_suffix(".stl").unwrap_or(part))
+/// The file of the body that fills a part's engraving: `<part>_schrift.stl` (`<part>_inlay.stl`).
+pub fn inlay(part: &str, english: bool) -> String {
+    format!("{}{}", part.strip_suffix(".stl").unwrap_or(part), word(english, "_schrift.stl", "_inlay.stl"))
 }
 
-pub fn holder(h: &HolderSpec) -> String {
+/// The part whose engraving the file `inlay` fills, the other way round from [`inlay`].
+pub fn inlaid(inlay: &str) -> String {
+    let part = inlay.strip_suffix("_schrift.stl").or_else(|| inlay.strip_suffix("_inlay.stl"));
+    part.map_or_else(|| inlay.to_string(), |p| format!("{p}.stl"))
+}
+
+pub fn holder(h: &HolderSpec, english: bool) -> String {
     match h {
-        HolderSpec::Tape(t) => tape(t),
-        h if h.is_wall() => wall_holder(h, true),
+        HolderSpec::Tape(t) => tape(t, english),
+        h if h.is_wall() => wall_holder(h, true, english),
         _ => {
             let [gx, gy] = h.cells();
-            format!("halter_{}_{gx}x{gy}_{}u.stl", h.slug(), h.units())
+            format!("{}_{}_{gx}x{gy}_{}u.stl", word(english, "halter", "holder"), h.slug(english), h.units())
         }
     }
 }
 
-/// A holder hanging on a wall plate; `_ohne_haken` without keyholes.
-pub fn wall_holder(h: &HolderSpec, hooks: bool) -> String {
+/// A holder hanging on a wall plate; `_ohne_haken` (`_no_hooks`) without keyholes.
+pub fn wall_holder(h: &HolderSpec, hooks: bool, english: bool) -> String {
     let [gx, gy] = h.cells();
-    format!("wandhalter_{}_{gx}x{gy}_{}u{}.stl", h.slug(), h.units(), if hooks { "" } else { "_ohne_haken" })
+    let kind = word(english, "wandhalter", "wallholder");
+    let hooks = if hooks { "" } else { word(english, "_ohne_haken", "_no_hooks") };
+    format!("{kind}_{}_{gx}x{gy}_{}u{hooks}.stl", h.slug(english), h.units())
 }
 
-pub fn tape(t: &TapeSpec) -> String {
+pub fn tape(t: &TapeSpec, english: bool) -> String {
     let [gx, gy] = t.cells();
     let n = t.stacks[0] * t.stacks[1];
-    let places = if n > 1 { "plaetze" } else { "platz" };
-    format!("tape_{gx}x{gy}_{n}{places}_{}hoch_bis{}mm.stl", t.height, t.max_roll().floor() as i64)
+    let (h, d) = (t.height, t.max_roll().floor() as i64);
+    if english {
+        let places = if n > 1 { "spots" } else { "spot" };
+        format!("tape_{gx}x{gy}_{n}{places}_{h}high_upto{d}mm.stl")
+    } else {
+        let places = if n > 1 { "plaetze" } else { "platz" };
+        format!("tape_{gx}x{gy}_{n}{places}_{h}hoch_bis{d}mm.stl")
+    }
+}
+
+/// The hook that hangs a wall plate on a Skadis board.
+pub fn skadis_hook(english: bool) -> String {
+    word(english, "skadis_haken.stl", "skadis_hook.stl").into()
 }
 
 #[cfg(test)]
@@ -230,31 +262,120 @@ mod tests {
     #[test]
     fn names_match_the_python_script() {
         let build = |floor: PlateFloor, mount: Mount| PlateBuild { floor, mount, ..PlateBuild::default() };
-        assert_eq!(baseplate(0, 1, [2, 4], build(PlateFloor::Open, Mount::default())), "baseplate_1B_2x4.stl");
+        assert_eq!(baseplate(0, 1, [2, 4], build(PlateFloor::Open, Mount::default()), false), "baseplate_1B_2x4.stl");
         assert_eq!(
-            baseplate(1, 0, [5, 3], build(PlateFloor::Magnets, Mount::default())),
+            baseplate(1, 0, [5, 3], build(PlateFloor::Magnets, Mount::default()), false),
             "baseplate_2A_5x3_magnete.stl"
         );
         let mount = Mount { screws: true, connectors: true, ..Mount::default() };
         assert_eq!(
-            baseplate(0, 0, [5, 3], build(PlateFloor::Solid, mount)),
+            baseplate(0, 0, [5, 3], build(PlateFloor::Solid, mount), false),
             "baseplate_1A_5x3_boden_schrauben_verbinder.stl"
         );
         let full =
             PlateBuild { style: PlateStyle::Full, magnets_below: true, ..build(PlateFloor::Solid, Mount::default()) };
-        assert_eq!(baseplate(0, 0, [5, 3], full), "baseplate_1A_5x3_boden_voll_magnete_unten.stl");
+        assert_eq!(baseplate(0, 0, [5, 3], full, false), "baseplate_1A_5x3_boden_voll_magnete_unten.stl");
         let b = BinSpec { cells: [2, 1], units: 9, dividers: [2, 1], ..BinSpec::default() };
-        assert_eq!(bin(&b), "bin_2x1_9u_2x1fach.stl");
+        assert_eq!(bin(&b, false), "bin_2x1_9u_2x1fach.stl");
         let b = BinSpec { cells: [1, 1], magnets: MagnetMode::Corners, lip: false, ..BinSpec::default() };
-        assert_eq!(bin(&b), "bin_1x1_6u_ohne_rand_magnete.stl");
+        assert_eq!(bin(&b, false), "bin_1x1_6u_ohne_rand_magnete.stl");
         let wall = PlateBuild { wall: true, hooks: true, style: PlateStyle::Full, ..build(PlateFloor::Magnets, mount) };
-        assert_eq!(baseplate(0, 0, [8, 6], wall), "wandplatte_1A_8x6_magnete_haken_schrauben_verbinder.stl");
+        assert_eq!(baseplate(0, 0, [8, 6], wall, false), "wandplatte_1A_8x6_magnete_haken_schrauben_verbinder.stl");
         let b = BinSpec { cells: [2, 1], units: 6, dividers: [3, 1], open_front: true, ..BinSpec::default() };
-        assert_eq!(wall_bin(&b, true), "wandbin_2x1_6u_3x1fach_offen.stl");
-        assert_eq!(wall_bin(&BinSpec::default(), false), "wandbin_1x1_6u_ohne_haken.stl");
+        assert_eq!(wall_bin(&b, true, false), "wandbin_2x1_6u_3x1fach_offen.stl");
+        assert_eq!(wall_bin(&BinSpec::default(), false, false), "wandbin_1x1_6u_ohne_haken.stl");
         let t = TapeSpec { od: 103.0, stacks: [2, 1], height: 3, ..TapeSpec::default() };
-        assert_eq!(tape(&t), "tape_5x3_2plaetze_3hoch_bis103mm.stl");
+        assert_eq!(tape(&t, false), "tape_5x3_2plaetze_3hoch_bis103mm.stl");
         let t = TapeSpec { od: 124.0, stacks: [1, 1], height: 2, ..TapeSpec::default() };
-        assert_eq!(tape(&t), "tape_3x3_1platz_2hoch_bis124mm.stl");
+        assert_eq!(tape(&t, false), "tape_3x3_1platz_2hoch_bis124mm.stl");
+    }
+
+    #[test]
+    fn names_in_english() {
+        let mount = Mount { screws: true, connectors: true, ..Mount::default() };
+        let floor = PlateBuild {
+            floor: PlateFloor::Solid,
+            mount,
+            style: PlateStyle::Full,
+            magnets_below: true,
+            ..PlateBuild::default()
+        };
+        assert_eq!(
+            baseplate(0, 0, [5, 3], floor, true),
+            "baseplate_1A_5x3_floor_full_magnets_below_screws_connectors.stl"
+        );
+        let b = BinSpec { cells: [2, 2], label_tab: true, scoop: 60, ..BinSpec::default() };
+        assert_eq!(
+            edge_bin(&b, [19.25, 0.0, 0.0, 8.0], EdgeMode::Resting, true),
+            "edgebin_2x2_6u_L19.25_B8_resting_label_scoop60.stl"
+        );
+        let b = BinSpec { cells: [2, 1], dividers: [3, 1], open_front: true, ..BinSpec::default() };
+        assert_eq!(wall_bin(&b, false, true), "wallbin_2x1_6u_3x1split_open_no_hooks.stl");
+        let l = LidSpec { cells: [2, 1], label: Some("Cable".into()), ..LidSpec::default() };
+        let lid = lid(&l, true);
+        assert_eq!(lid, "lid_2x1_click_Cable.stl");
+        assert_eq!(inlay(&lid, true), "lid_2x1_click_Cable_inlay.stl");
+        for english in [false, true] {
+            assert_eq!(inlaid(&inlay(&lid, english)), lid);
+        }
+        let t = TapeSpec { od: 103.0, stacks: [2, 1], height: 3, ..TapeSpec::default() };
+        assert_eq!(tape(&t, true), "tape_5x3_2spots_3high_upto103mm.stl");
+    }
+
+    /// Every holder and set there is: no German is left in the English names, and two that have
+    /// names of their own in German have them in English too (one file would replace the other).
+    #[test]
+    fn every_holder_has_an_english_name() {
+        use crate::catalog::{catalog, set, sets};
+        use std::collections::BTreeSet;
+        let german = [
+            "halter",
+            "wand",
+            "akku",
+            "loch",
+            "loecher",
+            "reihe",
+            "stecker",
+            "schraeg",
+            "gestuft",
+            "schlitz",
+            "wiegen",
+            "rampe",
+            "ringe",
+            "haken",
+            "buegel",
+            "koecher",
+            "durch",
+            "zoll",
+            "inbus",
+            "bohrer",
+            "dreher",
+            "laenger",
+            "ratschen",
+            "zangen",
+            "scheren",
+            "schluessel",
+            "stifte",
+            "pinsel",
+            "flaschen",
+            "kabel",
+            "eckig",
+            "liegend",
+            "platz",
+            "plaetze",
+            "hoch",
+        ];
+        let mut pairs: Vec<(String, String)> =
+            catalog().iter().map(|c| (holder(&c.holder, false), holder(&c.holder, true))).collect();
+        for s in sets() {
+            pairs.push((holder(&s.holder, false), holder(&set(s.id, true).unwrap().holder, true)));
+        }
+        for (de, en) in &pairs {
+            let words = en.to_lowercase();
+            // "holes" and "holder" are fine; "screwdriver" holds no German word.
+            assert!(!german.iter().any(|w| words.contains(w)), "{de} is {en} in English");
+        }
+        let count = |f: fn(&(String, String)) -> &String| pairs.iter().map(f).collect::<BTreeSet<_>>().len();
+        assert_eq!(count(|p| &p.0), count(|p| &p.1), "two holders got one name");
     }
 }

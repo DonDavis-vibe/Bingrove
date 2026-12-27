@@ -922,6 +922,42 @@ pub fn english_label(id: &str) -> Option<String> {
     Some(name.to_string())
 }
 
+/// The set `id` with the title or label its holder carries, engraved and in the file's name, in
+/// German or `english`; [`sets`] has the German ones.
+pub fn set(id: &str, english: bool) -> Option<HolderSet> {
+    let mut set = sets().into_iter().find(|s| s.id == id)?;
+    if english
+        && let Some(title) = set.holder.title_mut()
+        && let Some(name) = title.as_deref().and_then(english_title)
+    {
+        *title = Some(name.to_string());
+    }
+    Some(set)
+}
+
+/// The English title of a set, by its German one; `None` for one that needs no other.
+fn english_title(title: &str) -> Option<&'static str> {
+    Some(match title {
+        // Beside the sets in inches, which are called that.
+        "1/4 Zoll" => "1/4 metric",
+        "3/8 Zoll" => "3/8 metric",
+        "1/2 Zoll" => "1/2 metric",
+        "Inbus" => "Hex keys",
+        "Bohrer" => "Drills",
+        "Schraubendreher" => "Screwdrivers",
+        "Verlängerungen" | "Verlaengerungen" => "Extensions",
+        "Ratschen" => "Ratchets",
+        "Zangen" => "Pliers",
+        "Scheren" => "Scissors",
+        "Maulschluessel" => "Wrenches",
+        "Stifte" => "Pens",
+        "Pinsel" => "Brushes",
+        "Flaschen" => "Bottles",
+        "Kabel" => "Cables",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

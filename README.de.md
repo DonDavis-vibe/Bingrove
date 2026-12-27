@@ -273,8 +273,8 @@ auf ±0,01 mm reproduzieren.
   hängen.
 - Skadis-Haken halten die Platte nur an ihrer Oberkante (die Schlitze liegen 40 mm auseinander,
   das Raster 42 mm).
-- Das Panel folgt der Sprache von Meshgrove, Deutsch oder Englisch. Datei-, Ordner- und
-  Listennamen bleiben deutsch, damit bestehende Listen weiter passen, ebenso die Kommandozeile.
+- Das Panel folgt der Sprache von Meshgrove, Deutsch oder Englisch, ebenso die Namen von Teilen,
+  Ordnern und Drucklisten. Die Kommandozeile ist deutsch.
 
 ## Lizenz
 

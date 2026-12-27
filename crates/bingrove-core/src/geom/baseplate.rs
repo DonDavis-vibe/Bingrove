@@ -174,7 +174,7 @@ pub fn pieces_of(grid: &Grid, claims: &EdgeClaims, pieces: &[PlatePiece], build:
             }
             let lo = solid.bounding_box().min;
             let solid = solid.translate(Vec3::new(-lo.x, -lo.y, 0.0));
-            let mut part = Part::new(crate::names::baseplate(piece.row, piece.col, piece.cells, build), solid);
+            let mut part = Part::new(crate::names::baseplate(piece.row, piece.col, piece.cells, build, false), solid);
             part.origin = [lo.x, lo.y];
             part
         })

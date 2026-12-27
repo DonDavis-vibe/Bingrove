@@ -306,6 +306,12 @@ fn calibration_pieces() {
         ["kalibrierung_passung_bin_0.15.stl", "kalibrierung_passung_bin_0.25.stl", "kalibrierung_passung_bin_0.35.stl"]
     );
     assert_eq!(names[5..7], ["kalibrierung_verbinder_a.stl", "kalibrierung_verbinder_b.stl"]);
+    let english: Vec<String> = names.iter().map(|n| calibration::english_name(n)).collect();
+    assert_eq!(english[..2], ["calibration_magnets_3.9-4.5.stl", "calibration_fit_cell.stl"]);
+    assert!(english.contains(&"calibration_wall_latch_0.5.stl".to_string()), "{english:?}");
+    for word in ["kalib", "wand", "passung", "stecker", "verbinder", "haken", "raste", "zelle", "feld", "magnete"] {
+        assert!(!english.iter().any(|n| n.contains(word)), "{word}: {english:?}");
+    }
     // The tab fits its pocket: a laid against b (b's left edge at a's right edge) leaves no overlap.
     let (a, b) = (&parts[5].solid, &parts[6].solid);
     let joined = (a ^ &b.translate(bingrove_core::geom::kernel::Vec3::new(24.0, 0.0, 0.0))).volume();

@@ -349,6 +349,6 @@ pub fn edge_bin(b: &BinSpec, e: [f64; 4], mode: EdgeMode, rim: f64, p: &Profile)
         let cuts = b.cutouts.iter().map(|c| super::insert::cutout_solid(c, top, seg)).collect();
         solid = super::insert::with_pockets(solid, ow, od, top, cuts, seg);
     }
-    let name = crate::names::edge_bin(b, e, mode);
+    let name = crate::names::edge_bin(b, e, mode, false);
     Part::new(name, solid)
 }

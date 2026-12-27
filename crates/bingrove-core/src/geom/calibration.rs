@@ -63,7 +63,26 @@ pub fn fit_bin(gap: f64, notches: u32, p: &Profile) -> Part {
     Part::new(name, translate(&solid, [outer / 2.0, outer / 2.0, 0.0]))
 }
 
-/// Everything for one calibration print.
+/// How the pieces' names begin, in German and in English.
+const NAMES: [(&str, &str); 9] = [
+    ("kalibrierung_magnete_", "calibration_magnets_"),
+    ("kalibrierung_passung_feld", "calibration_fit_cell"),
+    ("kalibrierung_passung_bin_", "calibration_fit_bin_"),
+    ("kalibrierung_verbinder_", "calibration_connector_"),
+    ("kalibrierung_stecker", "calibration_pegs"),
+    ("kalibrierung_wand_zelle", "calibration_wall_cell"),
+    ("kalibrierung_wand_haken_", "calibration_wall_hook_"),
+    ("kalibrierung_wand_raste_", "calibration_wall_latch_"),
+    ("kalibrierung_", "calibration_"),
+];
+
+/// The English name of a piece of [`parts`].
+pub fn english_name(name: &str) -> String {
+    let found = NAMES.iter().find_map(|(de, en)| name.strip_prefix(de).map(|rest| format!("{en}{rest}")));
+    found.unwrap_or_else(|| name.to_string())
+}
+
+/// Everything for one calibration print, named in German ([`english_name`]).
 pub fn parts(p: &Profile) -> Vec<Part> {
     let mut out = vec![magnet_ladder(p), fit_cell(p)];
     for (i, gap) in FIT_GAPS.iter().enumerate() {

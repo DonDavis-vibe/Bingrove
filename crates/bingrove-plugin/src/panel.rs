@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
-use bingrove_core::catalog::{cradle_cells, holes_grid, rings_grid, row_cells, sets, vslot_cells};
+use bingrove_core::catalog::{self, cradle_cells, holes_grid, rings_grid, row_cells, sets, vslot_cells};
 use bingrove_core::contents;
 use bingrove_core::grid::Zone;
 use bingrove_core::model::{
@@ -14,7 +14,7 @@ use bingrove_core::model::{
 };
 use bingrove_core::names::mm;
 use bingrove_core::outcome::{BundleFinished, BundleOutcome};
-use bingrove_core::plan::{PartSpec, Plan, plan};
+use bingrove_core::plan::{PartSpec, Plan};
 use bingrove_core::silhouette::{self, Down};
 use bingrove_core::spec::{GRID, UNIT};
 use bingrove_core::suggest::{self, Mix};
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 use crate::gallery;
 use crate::lang::{self, tf, tr};
-use crate::{ListMode, default_project};
+use crate::{ListMode, default_project, plan};
 use bingrove_core::catalog::catalog;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -205,7 +205,7 @@ pub(crate) fn set_holder(p: &mut Placement, id: &str) {
         "rings" => Some("bottles"),
         _ => None,
     };
-    if let Some(set) = from_set.and_then(|id| sets().into_iter().find(|s| s.id == id)) {
+    if let Some(set) = from_set.and_then(|id| catalog::set(id, lang::english())) {
         p.holder = Some(set.holder);
         refresh_holder(p);
         return;
@@ -444,6 +444,21 @@ pub(crate) fn refresh_holder(p: &mut Placement) {
     if let Some(h) = &p.holder {
         p.bin.cells = h.cells();
         p.bin.units = h.units();
+    }
+}
+
+/// What the strip of a margin in the plan says, with `cell` points to a cell: how wide it is, where
+/// that can be read. Meshgrove writes 11 points high and draws the bins over what sticks out, and
+/// half a number is worse than none ([`summary`] has all four). The strips at the `sides` are
+/// narrow, so theirs goes without the unit.
+fn margin_label(margin: f64, cell: f64, sides: bool) -> Option<String> {
+    let room = margin / GRID * cell;
+    let text = format!("{margin:.1}");
+    if sides {
+        let text = text.trim_end_matches(".0");
+        (room >= 6.0 * text.len() as f64).then(|| text.to_string())
+    } else {
+        (room >= 8.0).then(|| format!("{text} mm"))
     }
 }
 
@@ -1925,13 +1940,17 @@ impl DrawerPanel {
         let g = &p.grid;
         let [nx, ny] = g.cells;
         let m = |side: Side| g.margin(side) as f32 / GRID as f32;
+        // About how large Meshgrove draws a cell: no higher than 560 points in all, in a column
+        // of about 480.
+        let cells = |n: u32, a: Side, b: Side| f64::from(n) + (g.margin(a) + g.margin(b)) / GRID;
+        let cell = (480.0 / cells(nx, Side::Left, Side::Right)).min(560.0 / cells(ny, Side::Front, Side::Back));
         let zone = |side: Side, x: f32, y: f32, w: f32, h: f32| GridZone {
             id: format!("zone_{}", side.letter()),
             x,
             y,
             w,
             h,
-            label: Some(format!("{:.1} mm", g.margin(side))),
+            label: margin_label(g.margin(side), cell, matches!(side, Side::Left | Side::Right)),
             color: Some(if g.zone(side) == Zone::Edge { "#2ea67e55".into() } else { "#56566355".into() }),
             accepts_items: g.zone(side) == Zone::Edge,
         };
@@ -1942,6 +1961,8 @@ impl DrawerPanel {
             zone(Side::Front, 0.0, ny as f32, nx as f32, m(Side::Front)),
             zone(Side::Back, 0.0, -m(Side::Back), nx as f32, m(Side::Back)),
         ];
+        // A surface and a wall have no margins.
+        zones.retain(|z| z.w > 0.0 && z.h > 0.0);
         if plate {
             // Each piece of the plate as the printer gets it, lettered as in the parts list.
             for (k, piece) in p.pieces.iter().enumerate() {
@@ -2732,7 +2753,7 @@ impl DrawerPanel {
                 refresh_holder(p);
             }),
             ("row_set", _, _, Some(id)) => {
-                if let Some(set) = sets().into_iter().find(|s| s.id == id) {
+                if let Some(set) = catalog::set(&id, lang::english()) {
                     self.edit_selected(|p| {
                         p.holder = Some(set.holder.clone());
                         refresh_holder(p);
@@ -5473,5 +5494,60 @@ mod tests {
     #[test]
     fn a_new_project_is_named_in_the_host_s_language() {
         assert_eq!(open().state.borrow().project.drawer.name, "Drawer");
+    }
+
+    /// The labels of the plan's margins, by zone.
+    fn margin_labels(v: &Value) -> Vec<(String, Option<String>)> {
+        by_id(v, "grid").expect("the grid")["zones"]
+            .as_array()
+            .map(|zones| {
+                zones
+                    .iter()
+                    .filter(|z| z["id"].as_str().unwrap().starts_with("zone_"))
+                    .map(|z| (z["id"].as_str().unwrap().to_owned(), z["label"].as_str().map(str::to_owned)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// An empty wall or surface is 0 % used, not "-0 %" (the sum of no f64 at all is −0).
+    #[test]
+    fn nothing_used_is_no_negative_zero() {
+        let panel = open();
+        for kind in ["wall", "surface"] {
+            change(&panel, "kind", json!(kind));
+            panel.state.borrow_mut().project.placements.clear();
+            panel.replan();
+            let v = view(&panel).to_string();
+            assert!(v.contains("· 0 % used"), "{kind}: how much is used is missing");
+            assert!(!v.contains("-0 %"), "{kind}: minus zero percent");
+        }
+    }
+
+    /// The numbers on the margins stand in strips the bins are drawn over: a strip without
+    /// width has none, a narrow one only what it can hold.
+    #[test]
+    fn margins_are_labelled_where_the_number_fits() {
+        let panel = open();
+        let label = |v: &Value, id: &str| margin_labels(v).into_iter().find(|(z, _)| z == id).and_then(|(_, l)| l);
+        let v = view(&panel);
+        // 250 × 305 mm: 19.5 mm left and right, 5 mm in front and behind.
+        assert_eq!(label(&v, "zone_L").as_deref(), Some("19.5"), "the sides have no room for the unit");
+        assert_eq!(label(&v, "zone_R").as_deref(), Some("19.5"));
+        assert_eq!(label(&v, "zone_V").as_deref(), Some("5.0 mm"));
+        // 226 mm wide leaves 7.5 mm a side: too narrow to write in.
+        change(&panel, "width", json!(226.0));
+        assert_eq!(label(&view(&panel), "zone_L"), None);
+        for kind in ["wall", "surface"] {
+            change(&panel, "kind", json!(kind));
+            assert_eq!(margin_labels(&view(&panel)), [], "{kind}: it has no margins");
+        }
+    }
+
+    /// An English Meshgrove gets English part names, in the table and as files.
+    #[test]
+    fn parts_are_named_in_the_host_s_language() {
+        let v = view(&open()).to_string();
+        assert!(v.contains("edgebin_") && !v.contains("randbin_"), "the parts table");
     }
 }

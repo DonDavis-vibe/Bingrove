@@ -12,10 +12,11 @@ mod panel;
 mod preview;
 
 use bingrove_core::export::{self, ExportOptions, FileKind, PROJECT_FORMAT, ProjectFile};
+use bingrove_core::grid::PlanError;
 use bingrove_core::model::{
-    Align, Cover, DrawerProject, DrawerSpec, EdgeMode, Kind, Mount, PlateFloor, PlateOptions, PlateStyle,
+    Align, Cover, DrawerProject, DrawerSpec, EdgeMode, ItemKind, Kind, Mount, PlateFloor, PlateOptions, PlateStyle,
 };
-use bingrove_core::plan::{Plan, plan};
+use bingrove_core::plan::Plan;
 use bingrove_core::presets::Preset;
 use bingrove_core::profile::Profile;
 use meshgrove_plugin_api::guest::{self, Guest, PluginError, ToolOutput};
@@ -81,8 +82,14 @@ pub(crate) struct DrawerArgs {
     pub lists: ListMode,
 }
 
+/// The plan of `project`, its parts named in the current language ([`lang::set`]).
+pub(crate) fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
+    bingrove_core::plan::plan_in(project, lang::english())
+}
+
 impl DrawerArgs {
     pub(crate) fn project(&self) -> Result<DrawerProject, PluginError> {
+        lang::set(&crate::host_info().language);
         let mut project = DrawerProject::default();
         if let Some(preset) = &self.preset {
             let p = Preset::get(preset)
@@ -112,6 +119,15 @@ impl DrawerArgs {
             project.placements = self.placements.clone();
         }
         project.items = self.items.clone();
+        // The sets carry German titles, engraved on the holder: in English take them translated.
+        for item in project.items.iter_mut().filter(|_| lang::english()) {
+            if let ItemKind::Holder { holder, set, .. } = &mut item.what
+                && let Some(found) = set.as_deref().and_then(|id| bingrove_core::catalog::set(id, true))
+            {
+                *holder = Some(found.holder);
+                *set = None;
+            }
+        }
         project.options = PlateOptions {
             kind: self.kind.unwrap_or_default(),
             cells: self.cells,
@@ -193,10 +209,10 @@ pub(crate) fn generate(
     out: &std::path::Path,
     target: Option<&str>,
 ) -> Result<(Plan, export::ExportReport, Bundle, Value), PluginError> {
-    let plan = plan(project).map_err(|e| PluginError::Invalid(e.to_string()))?;
     // Files, folders and lists are named in Meshgrove's language.
     lang::set(&crate::host_info().language);
-    let opts = ExportOptions { assembly: false, english: !lang::german(), ..ExportOptions::default() };
+    let plan = plan(project).map_err(|e| PluginError::Invalid(e.to_string()))?;
+    let opts = ExportOptions { assembly: false, english: lang::english(), ..ExportOptions::default() };
     let report = export::export(&plan, project, out, opts, &|done, total, what| {
         guest::host::progress(done as f32 / total.max(1) as f32, what);
     })
@@ -254,7 +270,7 @@ pub(crate) fn bundle(plan: &Plan, report: &export::ExportReport, lists: ListMode
                  (in den Druckbetten schon so angelegt)",
                 "Text of {}: load it in the slicer as a part of the same object and print it in a second colour \
                  (the print beds have it so already)",
-                f.path.strip_suffix("_schrift.stl").map_or(f.path.clone(), |s| format!("{s}.stl"))
+                bingrove_core::names::inlaid(&f.path)
             )),
             FileKind::Bed => Some(tr("Druckbett, Teile fertig angeordnet", "Print bed, parts laid out").into()),
             FileKind::Assembly => Some(tr("Zusammenbau zum Anschauen", "The assembly, to look at").into()),
@@ -473,7 +489,7 @@ impl Guest for Bingrove {
                 let _ = std::fs::remove_dir_all(dir);
                 let (plan, report, _, result) = generate(&p.project, p.lists, dir, None)?;
                 let slug = export::slug(&plan.name);
-                let bytes = export::zip(dir, &plan, &report, &slug, !lang::german())
+                let bytes = export::zip(dir, &plan, &report, &slug, lang::english())
                     .map_err(|e| PluginError::Failed(e.to_string()))?;
                 let path = format!("/out/{slug}.zip");
                 std::fs::write(&path, bytes)?;
@@ -520,16 +536,18 @@ impl Guest for Bingrove {
 /// Writes the calibration pieces below `/out` and describes them as a bundle, in a folder
 /// "Calibration" ("Kalibrierung" in German).
 pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -> Result<(Bundle, Value), PluginError> {
+    use bingrove_core::geom::calibration;
+    lang::set(&crate::host_info().language);
     let dir = std::path::Path::new("/out");
-    let parts = bingrove_core::geom::calibration::parts(profile);
+    let parts = calibration::parts(profile);
     let mut files = Vec::new();
     for (i, part) in parts.iter().enumerate() {
-        guest::host::progress(i as f32 / parts.len() as f32, &part.name);
+        let name = if lang::english() { calibration::english_name(&part.name) } else { part.name.clone() };
+        guest::host::progress(i as f32 / parts.len() as f32, &name);
         let mesh = part.mesh().map_err(|e| PluginError::Failed(e.to_string()))?;
-        export::save_stl(dir, &part.name, &mesh).map_err(|e| PluginError::Failed(e.to_string()))?;
-        files.push(part.name.clone());
+        export::save_stl(dir, &name, &mesh).map_err(|e| PluginError::Failed(e.to_string()))?;
+        files.push(name);
     }
-    lang::set(&crate::host_info().language);
     let word = tr("Kalibrierung", "Calibration");
     let list = if name.trim().is_empty() { format!("Bingrove {word}") } else { format!("{name} – {word}") };
     let mut bundle = Bundle {
@@ -539,7 +557,7 @@ pub(crate) fn calibration(profile: &Profile, name: &str, target: Option<&str>) -
             "Magnet hole ladder {:.1}–{:.1} mm and a fit test with {} bins",
             profile.magnet.d - 0.3,
             profile.magnet.d + 0.3,
-            bingrove_core::geom::calibration::FIT_GAPS.len()
+            calibration::FIT_GAPS.len()
         )),
         files: files.iter().map(|f| BundleFile { path: f.clone(), ..BundleFile::default() }).collect(),
         tags: vec!["Gridfinity".into(), "Bingrove".into(), word.into()],
@@ -601,6 +619,22 @@ meshgrove_plugin_api::export_plugin!(Bingrove);
 #[cfg(test)]
 mod tests {
     use meshgrove_plugin_api::guest::Guest;
+
+    /// A set has a German title, engraved on the holder: an English Meshgrove (the tests' host)
+    /// gets it in English, from the AI's tools and from the panel's gallery.
+    #[test]
+    fn sets_carry_english_titles() {
+        let args: super::DrawerArgs = serde_json::from_value(serde_json::json!({
+            "name": "Tools", "width": 435.0, "depth": 330.0, "height": 100.0,
+            "items": [{"name": "Pliers", "kind": "holder", "set": "pliers"}],
+        }))
+        .unwrap();
+        let plan = super::plan(&args.project().unwrap()).unwrap();
+        let names: Vec<&str> = plan.parts.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.starts_with("holder_vslots_Pliers_")), "{names:?}");
+        let mut pens = crate::gallery::template("wall_quivers", "set:wall_quiver_pens", [1, 1], 6, "x").holder.unwrap();
+        assert_eq!(pens.title_mut().unwrap().as_deref(), Some("Pens"));
+    }
 
     /// Meshgrove refuses a plugin whose tools break its limits (a schema over 8 KiB, for one),
     /// so every description added to the schemas has to fit.

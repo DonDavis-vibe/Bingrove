@@ -209,18 +209,18 @@ fn canonical(spec: &BinSpec, e: [f64; 4]) -> ([f64; 4], bool) {
     if spec.has_a_front() || key(&e) >= key(&turned) { (e, false) } else { (turned, true) }
 }
 
-fn part_name(part: &PartSpec, pieces: &[PlatePiece], build: PlateBuild) -> String {
+fn part_name(part: &PartSpec, pieces: &[PlatePiece], build: PlateBuild, english: bool) -> String {
     match part {
         PartSpec::Plate { piece } => {
             let p = &pieces[*piece];
-            crate::names::baseplate(p.row, p.col, p.cells, build)
+            crate::names::baseplate(p.row, p.col, p.cells, build, english)
         }
-        PartSpec::Bin { spec, extents, edge_mode } => crate::names::edge_bin(spec, *extents, *edge_mode),
-        PartSpec::Holder(h) => crate::names::holder(h),
-        PartSpec::Lid(l) => crate::names::lid(l),
-        PartSpec::WallBin { spec, hooks } => crate::names::wall_bin(spec, *hooks),
-        PartSpec::WallHolder { holder, hooks } => crate::names::wall_holder(holder, *hooks),
-        PartSpec::SkadisHook => "skadis_haken.stl".into(),
+        PartSpec::Bin { spec, extents, edge_mode } => crate::names::edge_bin(spec, *extents, *edge_mode, english),
+        PartSpec::Holder(h) => crate::names::holder(h, english),
+        PartSpec::Lid(l) => crate::names::lid(l, english),
+        PartSpec::WallBin { spec, hooks } => crate::names::wall_bin(spec, *hooks, english),
+        PartSpec::WallHolder { holder, hooks } => crate::names::wall_holder(holder, *hooks, english),
+        PartSpec::SkadisHook => crate::names::skadis_hook(english),
     }
 }
 
@@ -239,7 +239,13 @@ fn wall_bin(b: &BinSpec) -> BinSpec {
     }
 }
 
+/// The plan of `project`, its parts named in German like the original script's.
 pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
+    plan_in(project, false)
+}
+
+/// The plan of `project` with its parts named in German or `english`.
+pub fn plan_in(project: &DrawerProject, english: bool) -> Result<Plan, PlanError> {
     let d = &project.drawer;
     let o = &project.options;
     let (grid, mut warnings) = Grid::new([d.width, d.depth], o, &project.profile.magnet)?;
@@ -303,14 +309,14 @@ pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
     let mut parts: Vec<BomEntry> = Vec::new();
     for (i, piece) in pieces.iter().enumerate() {
         let part = PartSpec::Plate { piece: i };
-        let name = part_name(&part, &pieces, build);
+        let name = part_name(&part, &pieces, build, english);
         parts.push(BomEntry { name, part, quantity: 1, size: [piece.size[0], piece.size[1], grid.height()] });
     }
     let mut out = Vec::with_capacity(placed.len());
     for (p, e) in placed {
         let (part, size, turned) = match &p.holder {
             Some(h) if h.is_wall() => {
-                let w = Warning::WallHolderOffWall { holder: h.slug() };
+                let w = Warning::WallHolderOffWall { holder: h.slug(english) };
                 if o.kind != Kind::Wall && !warnings.contains(&w) {
                     warnings.push(w);
                 }
@@ -318,7 +324,7 @@ pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
                 (PartSpec::WallHolder { holder: h.clone(), hooks }, h.size(), false)
             }
             Some(h) => {
-                let w = Warning::HolderNotForWall { holder: h.slug() };
+                let w = Warning::HolderNotForWall { holder: h.slug(english) };
                 if o.kind == Kind::Wall && !warnings.contains(&w) {
                     warnings.push(w);
                 }
@@ -341,7 +347,7 @@ pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
                 i
             }
             None => {
-                let name = part_name(&part, &pieces, build);
+                let name = part_name(&part, &pieces, build, english);
                 parts.push(BomEntry { name, part, quantity: 1, size });
                 parts.len() - 1
             }
@@ -356,7 +362,7 @@ pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
         match parts.iter_mut().find(|b| b.part == part) {
             Some(b) => b.quantity += 1,
             None => {
-                let name = part_name(&part, &pieces, build);
+                let name = part_name(&part, &pieces, build, english);
                 parts.push(BomEntry { name, part, quantity: 1, size: lid.size() });
             }
         }
@@ -371,7 +377,7 @@ pub fn plan(project: &DrawerProject) -> Result<Plan, PlanError> {
             .map(|q| crate::spec::skadis_offsets(q.rect[2] - q.rect[0]).len())
             .sum();
         let part = PartSpec::SkadisHook;
-        let name = part_name(&part, &pieces, build);
+        let name = part_name(&part, &pieces, build, english);
         parts.push(BomEntry { name, part, quantity: hooks as u32, size: crate::spec::skadis_hook_size() });
     }
 
@@ -494,14 +500,12 @@ impl Plan {
     /// Area of the drawer usable from above by bins, in percent of the plate.
     pub fn usable_area(&self) -> f64 {
         let g = &self.grid;
-        let used: f64 = self
-            .placements
-            .iter()
-            .map(|p| {
-                let [w, d] = p.placement.cells();
-                (w as f64 * GRID + p.extents[0] + p.extents[1]) * (d as f64 * GRID + p.extents[2] + p.extents[3])
-            })
-            .sum();
+        let areas = self.placements.iter().map(|p| {
+            let [w, d] = p.placement.cells();
+            (w as f64 * GRID + p.extents[0] + p.extents[1]) * (d as f64 * GRID + p.extents[2] + p.extents[3])
+        });
+        // Not `sum()`: without any bin that is −0, shown as "-0 %".
+        let used = areas.fold(0.0, |sum, a| sum + a);
         100.0 * used / (g.plate[0] * g.plate[1])
     }
 }

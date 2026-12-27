@@ -56,10 +56,10 @@ pub fn lid(l: &LidSpec, p: &Profile) -> Part {
             // into the lip.
             let height = super::text::fit_height(text, 12.0f64.min(room[1]), room[0]);
             let (body, fill) = super::text::inlay(body, text, [w / 2.0, d / 2.0, plate_top], height, LID_TEXT_DEPTH);
-            let mut part = Part::new(crate::names::lid(l), body);
+            let mut part = Part::new(crate::names::lid(l, false), body);
             part.inlay = Some(fill).filter(|f| !f.is_empty());
             part
         }
-        None => Part::new(crate::names::lid(l), body),
+        None => Part::new(crate::names::lid(l, false), body),
     }
 }

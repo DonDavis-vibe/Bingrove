@@ -99,7 +99,12 @@ impl std::fmt::Display for Warning {
             ),
             Warning::SupportsNeeded => write!(f, "resting edge bins overhang and need supports from the build plate"),
             Warning::PlateHeldByBins { sides } => {
-                write!(f, "the open plate does not touch the drawer wall on {sides:?}; the edge bins hold it")
+                let sides: Vec<String> = sides.iter().map(|s| format!("{s:?}").to_lowercase()).collect();
+                write!(
+                    f,
+                    "the open plate does not touch the drawer wall at the {}; the edge bins hold it",
+                    sides.join(" and ")
+                )
             }
             Warning::PartTooLarge { part, size } => {
                 write!(f, "{part} ({:.1} x {:.1} mm) does not fit the printer bed", size[0], size[1])
@@ -126,5 +131,17 @@ impl std::fmt::Display for Warning {
                 grid - space
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sides_are_named_in_words() {
+        let w = Warning::PlateHeldByBins { sides: vec![Side::Left, Side::Right] };
+        assert!(w.text("en").contains("drawer wall at the left and right;"), "{w}");
+        assert!(w.text("de").contains("links und rechts"), "{}", w.german());
     }
 }

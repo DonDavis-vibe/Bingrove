@@ -16,7 +16,7 @@ such as Claude.
 
 A 42 mm grid rarely fits a drawer. A 250 × 305 mm drawer takes a 5 × 7 grid and leaves
 **19.5 mm on the left and right** that hold nothing. Bingrove keeps the grid and lets the bins
-next to a wide margin reach into it (*edge bins*, `randbin_…`). The inner bins stay plain
+next to a wide margin reach into it (*edge bins*, `edgebin_…`). The inner bins stay plain
 Gridfinity, so any bin from anywhere still fits. In that drawer the usable area goes from 83 % to
 97 %.
 
@@ -25,9 +25,9 @@ back
  #################        ~  edge zone the bins reach into
  ~ A  A  B  B  C ~        #  solid plate margin (too narrow to use)
  ~ A  A  B  B  C ~
- ~ D  E  E  F  F ~        A: randbin_2x2_12u_L19.25.stl   D: randbin_1x5_6u_L19.25.stl
+ ~ D  E  E  F  F ~        A: edgebin_2x2_12u_L19.25.stl   D: edgebin_1x5_6u_L19.25.stl
  ~ D  E  E  F  F ~        B: bin_2x2_12u.stl              E: bin_2x3_6u.stl
- ~ D  E  E  G  G ~        C: randbin_1x2_12u_L19.25.stl   …
+ ~ D  E  E  G  G ~        C: edgebin_1x2_12u_L19.25.stl   …
  ~ D  I  K  M  O ~
  ~ D  H  J  L  N ~
  #################
@@ -132,7 +132,7 @@ box, a cylinder, a polygon, or the outline of a model from your library. Text is
 stroke font (Hershey Simplex) on the label shelf or the front.
 
 A lid can carry text too (*Lid text*; empty takes the bin's engraving). It is engraved 0.6 mm
-into the top and comes with a second body that fills it flush, `…_schrift.stl`. On the print
+into the top and comes with a second body that fills it flush, `…_inlay.stl`. On the print
 beds lid and text are already one object of two parts, the text on filament 2 (Orca, Bambu
 Studio, Anycubic Slicer Next): with a multi-colour printer that is all. With one colour, print
 the lid alone and the text shows engraved. Bins still stack on a labelled lid.
@@ -261,8 +261,8 @@ drawer logic grew out of a Python script for two drawers, whose 25 parts the tes
 - The latch's spring blades are made for PLA; PETG creeps less if parts stay on for years.
 - Skadis hooks hold the plate by its top edge only (the board's slots are 40 mm apart, the grid
   42 mm).
-- The panel follows Meshgrove's language, German or English. File, folder and print list names
-  stay German, so existing lists keep working, and so does the command line.
+- The panel follows Meshgrove's language, German or English, and so do the names of parts, folders
+  and print lists. The command line is German.
 
 ## License
 
